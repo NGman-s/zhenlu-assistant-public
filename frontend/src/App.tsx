@@ -1,4 +1,6 @@
 import { newerSession } from "./realtime";
+import { Icon } from "./components/Icon";
+import { ListeningArtwork } from "./components/ListeningArtwork";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getSession, listSessions } from "./api";
 import { AuthBoundary, authenticationEnabled, type AuthUser } from "./auth";
@@ -278,7 +280,7 @@ function AppWorkspace({
       <div className="record-rows">
         {items.map((s) => (
           <div className="record-row" key={s.id}>
-            <div className="record-symbol">{confirmed(s) ? "✓" : "≡"}</div>
+            <div className="record-symbol"><Icon name={confirmed(s) ? "check" : "text"} /></div>
             <div className="record-patient">
               <strong>{s.patient_name}</strong>
               <small>
@@ -310,7 +312,6 @@ function AppWorkspace({
   function heading(title: string, subtitle: string) {
     return (
       <div className="module-heading">
-        <p className="eyebrow">ZHENLU · DOCTOR WORKSPACE</p>
         <h1>{title}</h1>
         <p>{subtitle}</p>
       </div>
@@ -339,9 +340,7 @@ function AppWorkspace({
                 className={page === key ? "active" : ""}
                 onClick={() => navigate(key)}
               >
-                <span aria-hidden="true">
-                  {["⌂", "+", "▤", "▥", "☷", "⚙"][i]}
-                </span>
+                <span aria-hidden="true"><Icon name={(["home", "plus", "workspace", "records", "template", "settings"] as const)[i]} /></span>
                 <span>{title}</span>
               </button>
             ),
@@ -366,7 +365,7 @@ function AppWorkspace({
               aria-expanded={compact}
               onClick={() => setCompact(!compact)}
             >
-              ☰
+              <Icon name="menu" />
             </button>
             <span>
               工作空间 / <strong>{pages[page]}</strong>
@@ -391,7 +390,7 @@ function AppWorkspace({
               : "设备已连接"}
           </div>
         )}
-        <main className="module-main">
+        <main className="module-main" id="main-content" tabIndex={-1}>
           {error && (
             <div className="alert alert-error" role="alert">
               <span>{error}</span>
@@ -409,26 +408,23 @@ function AppWorkspace({
           )}
           {page === "home" && (
             <>
-              {heading(
+              <div className="home-introduction"><div className="home-introduction-copy">{heading(
                 "把时间留给问诊。",
                 "整理对话、核对病历，让每一条记录都有迹可循。",
-              )}
+              )}<p className="home-principle"><Icon name="text" /> 原文可追溯 <span aria-hidden="true">·</span><Icon name="check" /> 医生审核确认</p></div><ListeningArtwork animated /></div>
               <div className="home-layout">
                 <div>
                   <h2 className="section-heading">开始一份新问诊</h2>
                   <div className="entry-grid">
-                    {(["text", "audio"] as const).map((input, i) => (
+                    {(["text", "audio"] as const).map((input) => (
                       <button
                         className="entry-card"
                         disabled={disconnected}
                         key={input}
                         onClick={() => newSession(input)}
                       >
-                        <small>
-                          0{i + 1} / {input.toUpperCase()}
-                        </small>
                         <span className="entry-symbol">
-                          {input === "text" ? "≡" : "♩"}
+                          <Icon name={input === "text" ? "text" : "mic"} />
                         </span>
                         <h2>{input === "text" ? "文字问诊" : "音频问诊"}</h2>
                         <p>
@@ -437,7 +433,7 @@ function AppWorkspace({
                             : "接收采集端识别文字，实时查看转写与问诊提醒。"}
                         </p>
                         <span>
-                          {input === "text" ? "输入问诊文字" : "进入实时转写"} →
+                          {input === "text" ? "输入问诊文字" : "进入实时转写"}<Icon name="arrow" />
                         </span>
                       </button>
                     ))}
@@ -481,7 +477,6 @@ function AppWorkspace({
                 </div>
                 <aside>
                   <section className="continue-card">
-                    <small>YOUR NEXT STEP</small>
                     <h2>
                       {pending.length ? "继续上次的问诊" : "开启下一次问诊"}
                     </h2>
@@ -676,7 +671,7 @@ function AppWorkspace({
                     </select>
                   </label>
                   <p className="small-note">
-                    窄屏可以切换原文、病历与核对分栏。
+                    舒适模式增加阅读间距；紧凑模式显示更多内容。窄屏可切换问诊转写与 AI 问答，病历由顶部按钮打开。
                   </p>
                 </section>
                 <section className="surface">

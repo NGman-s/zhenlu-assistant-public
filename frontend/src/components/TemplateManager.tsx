@@ -59,6 +59,7 @@ export function TemplateManager({
         {value.items.map((t) => (
           <button
             key={t.id}
+            aria-pressed={t.id === draft.id}
             className={`template-choice ${t.id === draft.id ? "active" : ""}`}
             onClick={() => {
               if (dirty && !confirm("当前模板有未保存修改，确定切换？")) return;
