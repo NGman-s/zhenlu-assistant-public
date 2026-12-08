@@ -4,6 +4,21 @@ import { guidanceAnchor, validGuidance } from "../guidance";
 import { SpeakerChip } from "./SpeakerChip";
 import { formatTimestamp } from "../utils";
 import { visibleAdvice, type LiveSnapshot } from "../consultation";
+import { Icon } from "./Icon";
+
+function markedText(text: string, query: string) {
+  if (!query) return text;
+  const parts = [];
+  const source = text.toLocaleLowerCase(), needle = query.toLocaleLowerCase();
+  let start = 0, match = source.indexOf(needle);
+  while (match !== -1) {
+    parts.push(text.slice(start, match), <mark key={match}>{text.slice(match, match + query.length)}</mark>);
+    start = match + query.length;
+    match = source.indexOf(needle, start);
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
 
 interface TranscriptPanelProps {
   live: LiveSnapshot | null;
@@ -62,6 +77,14 @@ export function TranscriptPanel({
     if (anchor && hintToneBySentence.get(anchor) !== "verify") hintToneBySentence.set(anchor, item.kind);
   }
   const [follow, setFollow] = useState(true);
+  const [search, setSearch] = useState("");
+  const [matchIndex, setMatchIndex] = useState(0);
+  const query = search.trim();
+  const matches = query ? segments.filter(segment => segment.text.toLocaleLowerCase().includes(query.toLocaleLowerCase())) : [];
+  const activeMatch = matches.length ? matches[matchIndex % matches.length].id : null;
+  function moveMatch(direction: number) {
+    if (matches.length) setMatchIndex(index => (index + direction + matches.length) % matches.length);
+  }
   const [manualOpen, setManualOpen] = useState(false);
   const [manualText, setManualText] = useState("");
   const lineCount = manualText
@@ -71,6 +94,7 @@ export function TranscriptPanel({
 
   useEffect(() => {
     if (focusToken === 0) return;
+    setSearch("");
     setFollow(false);
     const container = listRef.current;
     if (!container) return;
@@ -84,6 +108,12 @@ export function TranscriptPanel({
       container.scrollTop + targetRect.top - containerRect.top - 12;
     container.scrollTo({ top: Math.max(0, nextScrollTop), behavior: "smooth" });
   }, [focusToken]);
+
+  useEffect(() => {
+    const container = listRef.current;
+    const target = container?.querySelector<HTMLElement>('[data-search-active="true"]');
+    if (container && target) container.scrollTop += target.getBoundingClientRect().top - container.getBoundingClientRect().top - 12;
+  }, [activeMatch, query]);
 
   useEffect(() => {
     const el = listRef.current;
@@ -125,6 +155,13 @@ export function TranscriptPanel({
           <span className="revision-chip">{transcript.segments.length} 句</span>
         ) : null}
       </header>
+      {segments.length > 0 && <div className="transcript-tools">
+        <div className="transcript-search"><Icon name="search" />
+          <input aria-label="查找问诊原文" placeholder="查找症状、用药或关键词" maxLength={100} value={search} onChange={event => { setSearch(event.target.value); setMatchIndex(0); setFollow(false); }} onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); moveMatch(event.shiftKey ? -1 : 1); } if (event.key === "Escape") setSearch(""); }} />
+          {search && <button type="button" aria-label="清除原文查找" onClick={() => setSearch("")}><Icon name="close" /></button>}
+        </div>
+        {query ? <div className="search-navigation"><span role="status">{matches.length ? `${matchIndex % matches.length + 1} / ${matches.length} 句` : "未找到"}</span><button type="button" disabled={!matches.length} aria-label="上一处匹配" onClick={() => moveMatch(-1)}><Icon name="up" /></button><button type="button" disabled={!matches.length} aria-label="下一处匹配" onClick={() => moveMatch(1)}><Icon name="down" /></button></div> : <span className="transcript-tool-note">保留完整对话</span>}
+      </div>}
       {dialogue && dialogue.turns.every((turn) => turn.role === "未知") && (
         <p className="transcript-notice">本次整理未能确定说话角色，请结合原文和录音核对。</p>
       )}
@@ -258,9 +295,11 @@ export function TranscriptPanel({
                   id={`segment-${segment.id}`}
                   className={`segment${highlighted ? " highlighted" : ""}${hintTone ? ` segment-has-hint segment-hint-${hintTone}` : ""}`}
                   data-highlighted={highlighted ? "true" : "false"}
+                  data-search-active={activeMatch === segment.id ? "true" : "false"}
                 >
                   <div className="segment-side">
                     <SpeakerChip speaker={liveRoles ? undefined : segment.speaker} turn={turns.get(segment.id)} />
+                    <span className="segment-number">第 {segment.seq + 1} 句</span>
                     {segment.start_ms != null && segment.end_ms != null ? (
                       <span className="segment-time">
                         {formatTimestamp(segment.start_ms)}–
@@ -270,7 +309,7 @@ export function TranscriptPanel({
                   </div>
                   <div className="segment-content">
                     <p className="segment-text">
-                      {segment.text}
+                      {markedText(segment.text, query)}
                       {segment.is_final === false && (
                         <span className="badge badge-outline">识别中</span>
                       )}
@@ -279,6 +318,11 @@ export function TranscriptPanel({
                 </article>
               );
             })}
+          </div>
+          <div className="transcript-reading-status">
+            <span>{transcript.state === "streaming" ? follow ? "新对话到达后自动跟随" : "正在回看原文" : "本次转写已结束"}</span>
+            {transcript.state === "streaming" && !follow && <button className="text-btn" onClick={() => { setSearch(""); setFollow(true); }}>回到最新 <Icon name="down" /></button>}
+            {query && <span>Enter 下一处 · Esc 清除</span>}
           </div>
         </>
       )}

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { errorMessage } from "./utils";
+import { ListeningArtwork } from "./components/ListeningArtwork";
+import { Icon } from "./components/Icon";
 
 export interface AuthUser {
   id: string;
@@ -199,8 +201,7 @@ export function AuthBoundary({
             <div className="login-brand">
               诊录助手 <small>ZHENLU</small>
             </div>
-            <div>
-              <p className="eyebrow">FOR EVERY CONVERSATION</p>
+            <div className="login-story-main">
               <h1>
                 认真听诊，
                 <br />
@@ -211,22 +212,30 @@ export function AuthBoundary({
                 <br />
                 让每一条记录保留医生的判断。
               </p>
-              <div className="login-steps">记录问诊 → 医生审核 → 确认归档</div>
+              <ListeningArtwork animated />
             </div>
-            <small>诊有所据 · 录有所循</small>
+            <div className="login-story-footer">
+              <div className="login-capabilities">
+                <div><Icon name="text" /><strong>原文可追溯</strong><p>对照问诊，核对依据</p></div>
+                <div><Icon name="check" /><strong>修改受保护</strong><p>保留医生修改内容</p></div>
+                <div><Icon name="records" /><strong>确认后导出</strong><p>按机构模板整理</p></div>
+              </div>
+              <small>诊有所据 · 录有所循</small>
+            </div>
           </section>
           <section className="login-form-area">
             <form
               onSubmit={(event) => void login(event)}
               className="login-form"
             >
-              <p className="eyebrow">欢迎回来</p>
+              <div className="login-form-mark" aria-hidden="true"><Icon name="records" /></div>
               <h2>登录医生工作空间</h2>
               <p>使用你的工作账号继续。</p>
               <label>
                 账号
                 <input
                   autoComplete="username"
+                  placeholder="请输入工作账号"
                   value={account}
                   onChange={(e) => setAccount(e.target.value)}
                   required
@@ -240,6 +249,7 @@ export function AuthBoundary({
                     aria-label="密码"
                     type={visible ? "text" : "password"}
                     autoComplete="current-password"
+                    placeholder="请输入密码"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required

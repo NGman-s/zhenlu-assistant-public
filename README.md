@@ -56,6 +56,8 @@ npm run dev
 
 启动、页面路由、后端字段映射、模板存储和认证契约详见 [frontend/README.md](frontend/README.md)，配置示例见 [frontend/.env.example](frontend/.env.example)。
 
+页面采用统一的深青绿视觉、清晰的阅读字号、键盘焦点和移动端控件，支持舒适／紧凑间距切换。首页与登录封面使用“听纹”流线动效，离屏、后台或系统减少动态效果时停止运动。审核工作台提供原文关键词查找、匹配跳转、常用提问和草稿保存状态，保留现有接口与医生修改保护。设计规范及图案生成方式见 [frontend/DESIGN.md](frontend/DESIGN.md)。
+
 ## 主要功能
 
 - 创建和管理会话，刷新后恢复已保存的内容。

@@ -33,6 +33,7 @@ import { AudioPanel } from "./AudioPanel";
 import { DraftPanel } from "./DraftPanel";
 import { SourcePanel } from "./SourcePanel";
 import { TranscriptPanel } from "./TranscriptPanel";
+import { Icon } from "./Icon";
 import type { ToastTone } from "./Toasts";
 
 interface WorkspaceProps {
@@ -333,10 +334,11 @@ export function Workspace({
             <span title={workspace.id}>
               会话 {workspace.id.slice(0, 8).toUpperCase()}
             </span>
+            <span>{draftDirty ? "病历有未保存修改" : workspace.confirmed_version ? `病历已确认 · v${workspace.confirmed_version}` : workspace.draft ? `草稿已保存 · v${workspace.draft.revision}` : "尚未生成病历草稿"}</span>
           </p>
         </div>
         <div className="workspace-header-actions">
-          <button className="btn btn-primary btn-small" onClick={() => openDraft()} aria-haspopup="dialog">{workspace.draft?.status === "confirmed" ? "查看病历" : "病历草稿"}{draftDirty ? " · 未保存" : ""}</button>
+          <button className="btn btn-primary btn-small draft-entry" onClick={() => openDraft()} aria-haspopup="dialog"><Icon name="text" />{workspace.draft?.status === "confirmed" ? "查看病历" : "病历草稿"}{draftDirty ? " · 未保存" : ""}<Icon name="arrow" /></button>
           <button
             className="btn btn-secondary btn-small transcript-focus-toggle"
             aria-pressed={transcriptOnly}
@@ -358,7 +360,7 @@ export function Workspace({
         音频和问诊文字将发送至已配置的模型服务，病历草稿须经医生核对确认。
       </p>
       {!workspace.realtime && (
-        <>
+        <div className="workspace-follow-up-row">
           <FollowUpPanel
             session={workspace}
             actor={actor}
@@ -424,7 +426,7 @@ export function Workspace({
                 )}
               </div>
             )}
-        </>
+        </div>
       )}
 
       {workspace.status === "failed" && workspace.error_message ? (
