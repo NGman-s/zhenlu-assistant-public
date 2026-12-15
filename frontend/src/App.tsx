@@ -3,14 +3,19 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getSession, listSessions } from "./api";
 import { AuthBoundary, authenticationEnabled, type AuthUser } from "./auth";
 import type { SessionDetail, SessionSummary } from "./types";
-import { errorMessage, formatShortDateTime } from "./utils";
+import { errorMessage } from "./utils";
+import {
+  ArrowRight, CalendarDays, ClipboardCheck, FilePlus2, Files, FolderClock,
+  LayoutGrid, LogOut, PanelsTopLeft, Settings, Stethoscope, UserRound,
+} from "lucide-react";
+import { Records, type RecordFilter } from "./components/Records";
 import {
   defaultTemplates,
   loadTemplates,
   saveTemplates,
   type TemplateSettings,
 } from "./templates";
-import { NewConsultation } from "./components/NewConsultation";
+import { NewConsultation, type InputMode } from "./components/NewConsultation";
 import { TemplateManager } from "./components/TemplateManager";
 import { Workspace } from "./components/Workspace";
 import {
@@ -31,8 +36,34 @@ function initialPage(): Page {
   const route = location.hash.slice(1);
   return route in pages ? (route as Page) : "home";
 }
-const confirmed = (s: SessionSummary) =>
-  s.status === "confirmed" || s.confirmed_version > 0;
+const navigation = {
+  home: LayoutGrid,
+  new: FilePlus2,
+  workbench: ClipboardCheck,
+  records: FolderClock,
+  templates: PanelsTopLeft,
+};
+const entryModes = [
+  { mode: "stream", label: "实时转写", detail: "边问诊，边记录", hint: "接收采集端识别文字，实时查看转写与问诊提醒。" },
+  { mode: "text", label: "文字录入", detail: "粘贴或输入问诊对话" },
+  { mode: "audio", label: "上传录音", detail: "将录音转为问诊文字" },
+] as const;
+
+function Today() {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const clock = window.setInterval(() => setNow(new Date()), 60000);
+    return () => window.clearInterval(clock);
+  }, []);
+  return (
+    <time className="today">
+      <CalendarDays size={17} />
+      {now.toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric" })}
+      <span>{now.toLocaleDateString("zh-CN", { weekday: "long" })}</span>
+    </time>
+  );
+}
+
 function AppWorkspace({
   user,
   logout,
@@ -42,16 +73,16 @@ function AppWorkspace({
 }) {
   const owner = user?.id || "local-single-user";
   const [page, setPage] = useState<Page>(initialPage),
-    [mode, setMode] = useState<"text" | "audio">("text");
+    [mode, setMode] = useState<InputMode>("text");
   const [sessions, setSessions] = useState<SessionSummary[]>([]),
     [workspace, setWorkspace] = useState<SessionDetail | null>(null);
   const [loading, setLoading] = useState(true),
     [detailLoading, setDetailLoading] = useState(false),
+    [detailError, setDetailError] = useState(""),
     [error, setError] = useState("");
   const [dirty, setDirty] = useState(false),
-    [busy, setBusy] = useState(false),
-    [compact, setCompact] = useState(false);
-  const [filter, setFilter] = useState("all"),
+    [busy, setBusy] = useState(false);
+  const [recordFilter, setRecordFilter] = useState<RecordFilter>("all"),
     [query, setQuery] = useState(""),
     [toasts, setToasts] = useState<ToastItem[]>([]);
   const [templates, setTemplates] =
@@ -60,7 +91,13 @@ function AppWorkspace({
     managed: boolean;
     connected: boolean;
   } | null>(null);
-  const [density, setDensity] = useState("comfortable");
+  const [density, setDensity] = useState(() => {
+    try {
+      return localStorage.getItem(`zhenlu.density.${owner}`) === "compact" ? "compact" : "comfortable";
+    } catch {
+      return "comfortable";
+    }
+  });
   const requestId = useRef(0),
     selectedId = useRef<string | null>(null),
     nextToast = useRef(0),
@@ -70,7 +107,7 @@ function AppWorkspace({
     setToasts((v) => [...v.slice(-3), { id, tone, message }]);
     window.setTimeout(() => {
       if (mounted.current) setToasts((v) => v.filter((t) => t.id !== id));
-    }, 5000);
+    }, tone === "success" ? 2500 : 5000);
   }, []);
   const refresh = useCallback(async () => {
     try {
@@ -116,7 +153,7 @@ function AppWorkspace({
         if (!controller.signal.aborted && token === requestId.current) setWorkspace(next);
       })
       .catch((e) => {
-        if (!controller.signal.aborted && token === requestId.current) setError(errorMessage(e));
+        if (!controller.signal.aborted && token === requestId.current) setDetailError(errorMessage(e));
       })
       .finally(() => {
         if (!controller.signal.aborted && token === requestId.current) setDetailLoading(false);
@@ -170,8 +207,8 @@ function AppWorkspace({
       }
       document.querySelectorAll("audio").forEach((a) => a.pause());
       setDirty(false);
+      setToasts([]);
       setPage(next);
-      setCompact(false);
       history.replaceState(null, "", `#${next}`);
     },
     [canLeave, page],
@@ -192,6 +229,7 @@ function AppWorkspace({
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty, busy]);
   useEffect(() => {
+    window.scrollTo(0, 0);
     document.title = `诊录助手 · ${pages[page]}`;
   }, [page]);
   async function open(id: string) {
@@ -202,9 +240,10 @@ function AppWorkspace({
     selectedId.current = id;
     setDetailLoading(true);
     setWorkspace(null);
+    setToasts([]);
     setPage("workbench");
     history.replaceState(null, "", "#workbench");
-    setError("");
+    setDetailError("");
     try {
       const next = await getSession(id);
       if (token === requestId.current && mounted.current) {
@@ -217,15 +256,16 @@ function AppWorkspace({
       }
     } catch (e) {
       if (token === requestId.current && mounted.current)
-        setError(errorMessage(e));
+        setDetailError(errorMessage(e));
     } finally {
       if (token === requestId.current && mounted.current)
         setDetailLoading(false);
     }
   }
-  function newSession(input: "text" | "audio") {
+  function newSession(input: InputMode) {
     if (!canLeave()) return;
     setDirty(false);
+    document.querySelectorAll("audio").forEach((a) => a.pause());
     setMode(input);
     setPage("new");
     history.replaceState(null, "", "#new");
@@ -245,6 +285,7 @@ function AppWorkspace({
       /* optional */
     }
     selectedId.current = next.id;
+    setDetailError("");
     setWorkspace(next);
     setDirty(false);
     setPage("workbench");
@@ -271,116 +312,54 @@ function AppWorkspace({
       notify("error", errorMessage(e));
     }
   }
-  const pending = sessions.filter((s) => !confirmed(s)),
-    done = sessions.filter(confirmed);
-  function sessionRows(items: SessionSummary[]) {
-    return items.length ? (
-      <div className="record-rows">
-        {items.map((s) => (
-          <div className="record-row" key={s.id}>
-            <div className="record-symbol">{confirmed(s) ? "✓" : "≡"}</div>
-            <div className="record-patient">
-              <strong>{s.patient_name}</strong>
-              <small>
-                {s.patient_ref || "未填写编号"} ·{" "}
-                {s.has_audio ? "音频问诊" : "文字问诊"}
-              </small>
-            </div>
-            <div>
-              <span
-                className={`status-chip tone-${confirmed(s) ? "success" : "warning"}`}
-              >
-                {s.status_label}
-              </span>
-              <small>{formatShortDateTime(s.updated_at)}</small>
-            </div>
-            <button className="text-btn" onClick={() => void open(s.id)}>
-              {confirmed(s) ? "查看记录" : "继续处理"} →
-            </button>
-          </div>
-        ))}
-      </div>
-    ) : (
-      <div className="module-empty">
-        <strong>暂无相关记录</strong>
-        <p>从文字或音频开始，记录会整理在这里。</p>
-      </div>
-    );
+  function showRecords(filter: RecordFilter) {
+    setQuery("");
+    setRecordFilter(filter);
+    navigate("records");
   }
-  function heading(title: string, subtitle: string) {
-    return (
-      <div className="module-heading">
-        <p className="eyebrow">ZHENLU · DOCTOR WORKSPACE</p>
-        <h1>{title}</h1>
-        <p>{subtitle}</p>
-      </div>
-    );
-  }
+  const recordsProps = { sessions, loading, error, onOpen: open, onShowAll: showRecords, onRetry: refresh };
+  const profileName = user?.name || "单机模式";
   return (
-    <div
-      className={`product-shell ${page === "workbench" ? "focused" : ""} ${compact ? "nav-open" : ""}`}
-      data-density={density}
-    >
-      <aside className="product-nav">
-        <a className="product-brand" href="#home" title="诊录助手首页">
-          <span>≡</span>
-          <div>
-            诊录助手<small>医生工作空间</small>
-          </div>
-        </a>
-        <nav aria-label="主导航">
-          {(Object.entries(pages) as [Page, string][]).map(
-            ([key, title], i) => (
-              <button
-                key={key}
-                title={title}
-                aria-label={title}
-                aria-current={page === key ? "page" : undefined}
-                className={page === key ? "active" : ""}
-                onClick={() => navigate(key)}
-              >
-                <span aria-hidden="true">
-                  {["⌂", "+", "▤", "▥", "☷", "⚙"][i]}
-                </span>
-                <span>{title}</span>
-              </button>
-            ),
-          )}
-        </nav>
-        <div className="product-profile">
-          <p>
-            记录有依据
-            <br />
-            判断由医生
-          </p>
-          <strong>{user?.name || "单机工作空间"}</strong>
-          <small>{user?.institution || "当前设备"}</small>
-        </div>
-      </aside>
-      <div className="product-main">
-        <header className="product-header">
-          <div>
-            <button
-              className="nav-toggle"
-              aria-label="展开或收起导航"
-              aria-expanded={compact}
-              onClick={() => setCompact(!compact)}
-            >
-              ☰
+    <div className="product-shell" data-density={density} data-page={page}>
+      <header className="product-header">
+        <div className="header-inner">
+          <a className="product-brand" href="#home" aria-label="诊录助手首页">
+            <img src="/favicon.svg" alt="" width="36" height="36" />
+            诊录助手
+          </a>
+          <nav aria-label="主导航">
+            {(Object.keys(navigation) as (keyof typeof navigation)[]).map(key => {
+              const Icon = navigation[key];
+              return (
+                <button
+                  key={key}
+                  aria-current={page === key ? "page" : undefined}
+                  onClick={() => navigate(key)}
+                  disabled={key === "new" && disconnected && page !== "new"}
+                >
+                  <Icon size={18} aria-hidden="true" />
+                  {pages[key]}
+                </button>
+              );
+            })}
+          </nav>
+          <div className="account">
+            <button className="icon-btn" title="设置" aria-label="设置"
+              aria-current={page === "settings" ? "page" : undefined}
+              onClick={() => navigate("settings")}>
+              <Settings size={20} />
             </button>
-            <span>
-              工作空间 / <strong>{pages[page]}</strong>
-            </span>
-          </div>
-          <div>
-            <span>{user?.name || "单机模式"}</span>
+            <span className="profile-icon"><Stethoscope size={20} /></span>
+            <span className="profile-name" title={profileName}>{profileName}</span>
             {authenticationEnabled && (
-              <button className="text-btn" onClick={() => void signOut()}>
-                退出登录
+              <button className="icon-btn" title="退出登录" aria-label="退出登录" onClick={() => void signOut()}>
+                <LogOut size={18} />
               </button>
             )}
           </div>
-        </header>
+        </div>
+      </header>
+      <div className="product-main">
         {device?.managed && (
           <div
             className={`device-banner ${disconnected ? "disconnected" : ""}`}
@@ -392,15 +371,13 @@ function AppWorkspace({
           </div>
         )}
         <main className="module-main">
-          {error && (
+          {page === "workbench" && detailError && (
             <div className="alert alert-error" role="alert">
-              <span>{error}</span>
+              <span>无法打开问诊。{detailError}</span>
               <button
                 className="btn btn-small"
                 onClick={() => {
-                  if (page === "workbench" && selectedId.current)
-                    void open(selectedId.current);
-                  else void refresh();
+                  if (selectedId.current) void open(selectedId.current);
                 }}
               >
                 重试
@@ -409,132 +386,32 @@ function AppWorkspace({
           )}
           {page === "home" && (
             <>
-              {heading(
-                "把时间留给问诊。",
-                "整理对话、核对病历，让每一条记录都有迹可循。",
-              )}
-              <div className="home-layout">
-                <div>
-                  <h2 className="section-heading">开始一份新问诊</h2>
-                  <div className="entry-grid">
-                    {(["text", "audio"] as const).map((input, i) => (
-                      <button
-                        className="entry-card"
-                        disabled={disconnected}
-                        key={input}
-                        onClick={() => newSession(input)}
-                      >
-                        <small>
-                          0{i + 1} / {input.toUpperCase()}
-                        </small>
-                        <span className="entry-symbol">
-                          {input === "text" ? "≡" : "♩"}
-                        </span>
-                        <h2>{input === "text" ? "文字问诊" : "音频问诊"}</h2>
-                        <p>
-                          {input === "text"
-                            ? "粘贴已有问诊对话，按原文整理病历。"
-                            : "接收采集端识别文字，实时查看转写与问诊提醒。"}
-                        </p>
-                        <span>
-                          {input === "text" ? "输入问诊文字" : "进入实时转写"} →
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                  <section className="surface home-section">
-                    <div className="row-between">
-                      <h2>
-                        待处理会话 <small>{pending.length}</small>
-                      </h2>
-                      <button
-                        className="text-btn"
-                        onClick={() => {
-                          setFilter("pending");
-                          navigate("records");
-                        }}
-                      >
-                        查看全部 →
-                      </button>
-                    </div>
-                    {loading ? (
-                      <p role="status">正在读取会话…</p>
-                    ) : (
-                      sessionRows(pending.slice(0, 3))
-                    )}
-                  </section>
-                  <section className="surface home-section">
-                    <div className="row-between">
-                      <h2>最近确认的记录</h2>
-                      <button
-                        className="text-btn"
-                        onClick={() => {
-                          setFilter("confirmed");
-                          navigate("records");
-                        }}
-                      >
-                        病历记录 →
-                      </button>
-                    </div>
-                    {sessionRows(done.slice(0, 2))}
-                  </section>
-                </div>
-                <aside>
-                  <section className="continue-card">
-                    <small>YOUR NEXT STEP</small>
-                    <h2>
-                      {pending.length ? "继续上次的问诊" : "开启下一次问诊"}
-                    </h2>
-                    <p>
-                      {pending[0]?.patient_name ||
-                        "从文字或音频入口开始，逐步完成病历。"}
-                    </p>
-                    <strong>
-                      {pending.length}
-                      <small> 份待处理</small>
-                    </strong>
-                    <button
-                      disabled={disconnected && !pending.length}
-                      onClick={() =>
-                        pending[0]
-                          ? void open(pending[0].id)
-                          : newSession("text")
-                      }
-                    >
-                      {pending.length ? "继续处理" : "新建问诊"} →
-                    </button>
-                  </section>
-                  <section className="workflow-guide">
-                    <h2>一份病历，三步完成</h2>
-                    <ol>
-                      <li>
-                        <strong>录入问诊内容</strong>
-                        <p>文字与音频均可开始</p>
-                      </li>
-                      <li>
-                        <strong>核对并修改病历</strong>
-                        <p>查看原文，回听可靠区间</p>
-                      </li>
-                      <li>
-                        <strong>确认并复制导出</strong>
-                        <p>确认后只读，按模板输出</p>
-                      </li>
-                    </ol>
-                  </section>
-                  <button
-                    className="template-shortcut"
-                    onClick={() => navigate("templates")}
-                  >
-                    <strong>适配你的机构格式</strong>
-                    <span>配置标题、字段映射与顺序 →</span>
-                  </button>
-                </aside>
+              <div className="module-heading">
+                <h1>开始问诊</h1>
+                <Today />
               </div>
+              <div className="entry-grid">
+                {entryModes.map(entry => (
+                  <button
+                    key={entry.mode}
+                    className={`entry-card entry-${entry.mode}`}
+                    disabled={disconnected}
+                    onClick={() => newSession(entry.mode)}
+                    title={"hint" in entry ? entry.hint : undefined}
+                  >
+                    <img src={`/${entry.mode}.svg`} alt="" />
+                    <strong>{entry.label}</strong>
+                    <span>{entry.detail}</span>
+                    <span className="entry-arrow"><ArrowRight size={20} /></span>
+                  </button>
+                ))}
+              </div>
+              <Records {...recordsProps} view="home" />
             </>
           )}
           {page === "new" && (
             <>
-              {heading("新建问诊", "选择输入方式，完成后自动进入病历审核。")}
+              <div className="module-heading"><h1>新建问诊</h1></div>
               <NewConsultation
                 initialMode={mode}
                 disconnected={disconnected}
@@ -562,137 +439,70 @@ function AppWorkspace({
               />
             ) : (
               <>
-                {heading("审核工作台", "选择已有会话，或开始一份新问诊。")}
-                <section className="surface">
-                  <button
-                    className="btn btn-primary"
-                    onClick={() => navigate("records")}
-                  >
-                    选择问诊记录
+                <div className="module-heading">
+                  <h1>审核工作台</h1>
+                  <button className="btn btn-primary" disabled={disconnected} onClick={() => newSession("text")}>
+                    <FilePlus2 size={17} />新建问诊
                   </button>
-                  <button
-                    className="btn btn-secondary"
-                    disabled={disconnected}
-                    onClick={() => newSession("text")}
-                  >
-                    新建文字问诊
-                  </button>
-                </section>
+                </div>
+                <Records {...recordsProps} view="workbench" />
               </>
             ))}
           {page === "records" && (
             <>
-              {heading("病历记录", "查找问诊会话，继续审核或导出确认记录。")}
-              <section className="surface">
-                <div className="records-toolbar">
-                  <div className="filter-buttons">
-                    {[
-                      ["all", "全部会话"],
-                      ["pending", "待处理"],
-                      ["confirmed", "已确认"],
-                    ].map(([key, title]) => (
-                      <button
-                        key={key}
-                        className={filter === key ? "active" : ""}
-                        aria-pressed={filter === key}
-                        onClick={() => setFilter(key)}
-                      >
-                        {title}
-                      </button>
-                    ))}
-                  </div>
-                  <input
-                    aria-label="搜索问诊记录"
-                    placeholder="搜索患者、编号或会话"
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                  />
-                </div>
-                {sessionRows(
-                  sessions.filter(
-                    (s) =>
-                      (filter === "all" ||
-                        (filter === "confirmed"
-                          ? confirmed(s)
-                          : !confirmed(s))) &&
-                      `${s.patient_name} ${s.patient_ref || ""} ${s.id}`
-                        .toLowerCase()
-                        .includes(query.toLowerCase()),
-                  ),
-                )}
-              </section>
+              <div className="module-heading">
+                <h1>病历记录</h1>
+                <button className="btn btn-primary" disabled={disconnected} onClick={() => newSession("text")}>
+                  <FilePlus2 size={17} />新建问诊
+                </button>
+              </div>
+              <Records {...recordsProps} view="records" filter={recordFilter} onFilter={setRecordFilter}
+                query={query} onSearch={setQuery} />
             </>
           )}
           {page === "templates" && (
             <>
-              {heading(
-                "模板管理",
-                "调整输出标题、字段映射与顺序，适配机构格式。",
-              )}
-              <TemplateManager
-                value={templates}
-                onSave={saveTemplate}
-                onDirtyChange={setDirty}
-              />
+              <div className="module-heading"><h1>模板管理</h1></div>
+              <TemplateManager value={templates} onSave={saveTemplate} onDirtyChange={setDirty} />
             </>
           )}
           {page === "settings" && (
             <>
-              {heading("设置", "管理工作空间与显示偏好。")}
-              <div className="settings-layout">
-                <section className="surface">
-                  <h2>当前身份</h2>
-                  <dl>
-                    <dt>姓名</dt>
-                    <dd>{user?.name || "未启用账号认证"}</dd>
-                    <dt>机构</dt>
-                    <dd>{user?.institution || "单机工作空间"}</dd>
-                    <dt>运行方式</dt>
-                    <dd>
-                      {authenticationEnabled
-                        ? "服务端认证"
-                        : "当前设备单用户使用"}
-                    </dd>
-                  </dl>
+              <div className="module-heading"><h1>设置</h1></div>
+              <section className="settings-layout surface">
+                <section>
+                  <h2><UserRound />工作空间</h2>
+                  <p>{profileName} · {user?.institution || (authenticationEnabled ? "服务端认证" : "当前设备单用户使用")}</p>
                   {authenticationEnabled && (
-                    <button
-                      className="btn btn-secondary"
-                      onClick={() => void signOut()}
-                    >
-                      退出登录
-                    </button>
+                    <button className="btn btn-secondary" onClick={() => void signOut()}>退出登录</button>
                   )}
                 </section>
-                <section className="surface">
-                  <h2>显示偏好</h2>
-                  <label className="form-label">
-                    信息密度
-                    <select
-                      value={density}
-                      onChange={(e) => setDensity(e.target.value)}
-                    >
-                      <option value="comfortable">舒适</option>
-                      <option value="compact">紧凑</option>
-                    </select>
-                  </label>
-                  <p className="small-note">
-                    窄屏可以切换原文、病历与核对分栏。
-                  </p>
+                <section>
+                  <h2><LayoutGrid />信息密度</h2>
+                  <p>调整病历列表和问诊原文的行间距。</p>
+                  <div className="segments" role="group" aria-label="信息密度">
+                    {(["comfortable", "compact"] as const).map(option => (
+                      <button key={option} aria-pressed={density === option} onClick={() => {
+                        setDensity(option);
+                        try {
+                          localStorage.setItem(`zhenlu.density.${owner}`, option);
+                        } catch {
+                          notify("info", "浏览器无法保存，当前显示偏好仅本次有效。");
+                        }
+                      }}>
+                        {option === "comfortable" ? "舒适" : "紧凑"}
+                      </button>
+                    ))}
+                  </div>
                 </section>
-                <section className="surface">
-                  <h2>记录与模板</h2>
-                  <p>
-                    问诊记录保存到当前服务。确认后只读，复制和导出仅读取确认版本。
-                  </p>
-                  <p>机构模板保存在此浏览器，可在模板管理中配置。</p>
-                  <button
-                    className="btn btn-secondary"
-                    onClick={() => navigate("templates")}
-                  >
-                    管理模板
+                <section>
+                  <h2><Files />病历与模板</h2>
+                  <p>病历保存在当前服务，确认后只读。导出模板保存在此浏览器。</p>
+                  <button className="btn btn-secondary" onClick={() => navigate("templates")}>
+                    管理模板<ArrowRight size={16} />
                   </button>
                 </section>
-              </div>
+              </section>
             </>
           )}
         </main>

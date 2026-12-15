@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { BusyAction, SessionDetail } from "../types";
 import { guidanceAnchor, validGuidance } from "../guidance";
 import { SpeakerChip } from "./SpeakerChip";
+import { AudioLines } from "lucide-react";
 import { formatTimestamp } from "../utils";
 import { visibleAdvice, type LiveSnapshot } from "../consultation";
 
@@ -101,7 +102,7 @@ export function TranscriptPanel({
       <header className="card-header">
         <div>
           <div className="heading-row">
-            <h2>{workspace.realtime || transcript?.provider === "live-input" || transcript?.state === "streaming" ? "实时转写" : "问诊转写"}</h2>
+            <h2><AudioLines />{workspace.realtime || transcript?.provider === "live-input" || transcript?.state === "streaming" ? "实时转写" : "问诊转写"}</h2>
             {transcript?.provider === "manual" ? (
               <span className="badge badge-outline">手动录入</span>
             ) : transcript?.is_mock ? (

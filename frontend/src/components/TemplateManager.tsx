@@ -1,3 +1,4 @@
+import { ArrowDown, ArrowUp, FileText, PanelsTopLeft, Save } from "lucide-react";
 import { useState } from "react";
 import {
   fieldNames,
@@ -52,13 +53,18 @@ export function TemplateManager({
       setError(errorMessage(e));
     }
   }
+  const preview = draft.rows
+    .filter(row => row.enabled)
+    .map(row => `${row.title}：[${fieldNames[row.key]}]`)
+    .join(draft.spacing === "double" ? "\n\n" : "\n");
   return (
     <div className="template-layout">
       <section className="surface">
-        <h2>机构模板</h2>
+        <h2><PanelsTopLeft />机构模板</h2>
         {value.items.map((t) => (
           <button
             key={t.id}
+            aria-pressed={t.id === draft.id}
             className={`template-choice ${t.id === draft.id ? "active" : ""}`}
             onClick={() => {
               if (dirty && !confirm("当前模板有未保存修改，确定切换？")) return;
@@ -68,10 +74,17 @@ export function TemplateManager({
             }}
           >
             {t.name}
-            <small>{t.rows.filter((r) => r.enabled).length} 个输出字段</small>
+            <small>{t.rows.filter((r) => r.enabled).length} 个输出字段{t.id === value.selected && " · 当前使用"}</small>
           </button>
         ))}
-        <p className="small-note">模板保存在当前浏览器，不改变已确认病历。</p>
+        <p className="small-note">仅保存到此浏览器，不影响已确认病历。</p>
+        <div className="template-sample">
+          <h2><FileText />输出预览</h2>
+          <pre className="template-preview">
+            {draft.identity && "[患者姓名]｜[档案编号]\n确认版本 [版本]｜[时间]\n\n"}
+            {preview || "请至少启用一个字段"}
+          </pre>
+        </div>
       </section>
       <section className="surface">
         <label className="form-label">
@@ -83,9 +96,12 @@ export function TemplateManager({
           />
         </label>
         <div className="template-rows">
+          <div className="template-legend" aria-hidden="true">
+            <span>启用</span><span>病历字段</span><span>输出标题</span><span>空值规则</span><span>排序</span>
+          </div>
           {draft.rows.map((row, index) => (
             <div className="template-config-row" key={index}>
-              <div className="row-between">
+              <div className="template-controls">
                 <label>
                   <input
                     type="checkbox"
@@ -99,7 +115,7 @@ export function TemplateManager({
                       })
                     }
                   />
-                  输出字段 {index + 1}
+                  <span>输出字段 {index + 1}</span>
                 </label>
                 <div>
                   {[-1, 1].map((direction) => (
@@ -120,14 +136,14 @@ export function TemplateManager({
                         edit({ ...draft, rows });
                       }}
                     >
-                      {direction < 0 ? "↑" : "↓"}
+                      {direction < 0 ? <ArrowUp size={15} /> : <ArrowDown size={15} />}
                     </button>
                   ))}
                 </div>
               </div>
               <div className="template-inputs">
                 <label>
-                  病历字段
+                  <span>病历字段</span>
                   <select
                     value={row.key}
                     onChange={(e) =>
@@ -147,7 +163,7 @@ export function TemplateManager({
                   </select>
                 </label>
                 <label>
-                  输出标题
+                  <span>输出标题</span>
                   <input
                     value={row.title}
                     maxLength={80}
@@ -162,7 +178,7 @@ export function TemplateManager({
                   />
                 </label>
                 <label>
-                  空值规则
+                  <span>空值规则</span>
                   <select
                     value={row.empty}
                     onChange={(e) =>
@@ -213,12 +229,6 @@ export function TemplateManager({
             包含患者与确认标识
           </label>
         </div>
-        <pre className="template-preview">
-          {draft.rows
-            .filter((r) => r.enabled)
-            .map((r) => `${r.title}：[${fieldNames[r.key]}]`)
-            .join(draft.spacing === "double" ? "\n\n" : "\n")}
-        </pre>
         <p className="field-error" role="alert">
           {error}
         </p>
@@ -227,7 +237,7 @@ export function TemplateManager({
             另存为新模板
           </button>
           <button className="btn btn-primary" onClick={() => save(false)}>
-            保存并使用模板
+            <Save size={16} />保存并使用模板
           </button>
         </div>
       </section>

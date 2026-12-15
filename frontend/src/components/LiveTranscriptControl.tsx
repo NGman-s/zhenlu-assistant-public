@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ChevronDown } from "lucide-react";
 import type { SessionDetail } from "../types";
 import { Modal } from "./Modal";
 
@@ -13,7 +14,9 @@ export function LiveTranscriptControl({ workspace, fresh, error, busy, disabled,
   if (transcript && transcript.provider !== "live-input") return null;
   const label = !transcript ? "进入实时转写" : error || !fresh ? "连接待恢复" : streaming ? "正在接收" : "转写已结束";
   return <>
-    <button className={`realtime-status-chip${error ? " needs-attention" : ""}`} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}><span className="realtime-chip-dot" aria-hidden="true" />{label}<span aria-hidden="true">⌄</span></button>
+    <button className={`realtime-status-chip${error ? " needs-attention" : ""}`} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
+      <span className="realtime-chip-dot" aria-hidden="true" />{label}<ChevronDown size={15} />
+    </button>
     {open && <Modal title={transcript ? "实时语音转写" : "进入实时语音转写"} onClose={() => setOpen(false)} closeDisabled={busy} footer={streaming ? <><button className="btn btn-secondary" disabled={busy} onClick={() => setOpen(false)}>继续接收</button><button className="btn btn-primary" disabled={busy || disabled || !fresh || !transcript?.segments.length} onClick={async () => { if (await onFinish()) setOpen(false); }}>{busy ? "正在结束…" : "结束转写"}</button></> : !transcript ? <button className="btn btn-primary" disabled={disabled || busy || manualDirty} onClick={async () => { if (await onStart()) setOpen(false); }}>{busy ? "正在开启…" : "开启接收"}</button> : undefined}>
       <p>{!transcript ? "开启后，接收采集端识别完成的问诊文字，转写和问诊提醒会随对话更新。" : streaming ? "采集端识别出的文字会自动显示。请先在采集端停止录音，等待最后一句到达后，再结束转写。" : "转写已结束，可打开病历草稿进行整理和审核。"}</p>
       {!transcript && manualDirty && <p role="status">手动录入的问诊内容尚未保存。请关闭此窗口返回录入区，保存文字，或点击“取消”放弃输入后再开启实时接收。</p>}

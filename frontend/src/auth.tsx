@@ -195,34 +195,13 @@ export function AuthBoundary({
       )}
       {locked && (
         <div className="login-page">
-          <section className="login-story">
-            <div className="login-brand">
-              诊录助手 <small>ZHENLU</small>
-            </div>
-            <div>
-              <p className="eyebrow">FOR EVERY CONVERSATION</p>
-              <h1>
-                认真听诊，
-                <br />
-                从容记录。
-              </h1>
-              <p>
-                让每一段问诊成为清晰的病历，
-                <br />
-                让每一条记录保留医生的判断。
-              </p>
-              <div className="login-steps">记录问诊 → 医生审核 → 确认归档</div>
-            </div>
-            <small>诊有所据 · 录有所循</small>
-          </section>
           <section className="login-form-area">
             <form
               onSubmit={(event) => void login(event)}
               className="login-form"
             >
-              <p className="eyebrow">欢迎回来</p>
-              <h2>登录医生工作空间</h2>
-              <p>使用你的工作账号继续。</p>
+              <div className="product-brand"><img width="36" height="36" src="/favicon.svg" alt="" />诊录助手</div>
+              <h1>{session ? "重新登录以继续" : "登录医生工作空间"}</h1>
               <label>
                 账号
                 <input
@@ -263,7 +242,7 @@ export function AuthBoundary({
                   ? "正在验证登录…"
                   : busy
                     ? "正在登录…"
-                    : "登录工作空间 →"}
+                    : "登录工作空间"}
               </button>
               <p className="small-note">
                 账号或密码遇到问题，请联系机构管理员。

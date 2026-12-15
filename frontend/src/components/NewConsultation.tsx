@@ -13,9 +13,21 @@ import {
   getSession,
   saveManualTranscript,
   request,
+  uploadSessionAudio,
 } from "../api";
 import type { SessionDetail } from "../types";
 import { errorMessage } from "../utils";
+import { AudioFilePicker } from "./AudioFilePicker";
+import { ArrowRight, AudioLines, FileText, Mic, Radio, ShieldCheck, UserRound } from "lucide-react";
+
+export type InputMode = "text" | "audio" | "stream" | "device";
+const inputModes = [
+  { key: "stream", label: "实时转写", icon: Mic },
+  { key: "text", label: "文字录入", icon: FileText },
+  { key: "audio", label: "上传录音", icon: AudioLines },
+  { key: "device", label: "设备分段采音", icon: Radio },
+] as const;
+
 export function NewConsultation({
   initialMode,
   disconnected,
@@ -23,15 +35,14 @@ export function NewConsultation({
   onDirtyChange,
   onBusyChange,
 }: {
-  initialMode: "text" | "audio";
+  initialMode: InputMode;
   disconnected: boolean;
   onComplete: (s: SessionDetail) => void;
   onDirtyChange: (v: boolean) => void;
   onBusyChange: (v: boolean) => void;
 }) {
-  const [mode, setMode] = useState<"text" | "audio" | "stream" | "device">(
-      initialMode === "audio" ? "stream" : initialMode,
-    ),
+  const [file, setFile] = useState<File | null>(null);
+  const [mode, setMode] = useState(initialMode),
     [patient, setPatient] = useState(""),
     [reference, setReference] = useState(""),
     [text, setText] = useState("");
@@ -46,9 +57,10 @@ export function NewConsultation({
     [error, setError] = useState(""),
     [created, setCreated] = useState<SessionDetail | null>(null);
   const working = useRef(false);
+  const lines = text.split(/\r?\n/).filter(line => line.trim()).length;
   useEffect(() => {
-    onDirtyChange(!!(patient || reference || text || chosen));
-  }, [patient, reference, text, chosen, onDirtyChange]);
+    onDirtyChange(!!(patient || reference || text || chosen || file));
+  }, [patient, reference, text, chosen, file, onDirtyChange]);
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (working.current || disconnected) return;
@@ -58,11 +70,13 @@ export function NewConsultation({
     }
     if (
       mode === "text" &&
-      (!text.trim() ||
-        text.length > 20000 ||
-        text.split(/\r?\n/).filter((s) => s.trim()).length > 200)
+      (!text.trim() || text.length > 20000 || lines > 200)
     ) {
       setError("请输入问诊文字，最多 200 行、20,000 字符。");
+      return;
+    }
+    if (mode === "audio" && !file) {
+      setError("请先选择要上传的录音。");
       return;
     }
     working.current = true;
@@ -116,6 +130,10 @@ export function NewConsultation({
         });
         next = await getSession(next.id);
       }
+      if (mode === "audio" && file && !next.audio) {
+        setProgress("正在上传录音…");
+        next = await uploadSessionAudio(next.id, file);
+      }
       if (mode !== "text") {
         onDirtyChange(false);
         onComplete(next);
@@ -158,166 +176,90 @@ export function NewConsultation({
       setProgress("");
     }
   }
+  const locked = busy || !!created || realtimeSubmitted;
   return (
-    <div className="intake-layout">
-      <section className="surface">
+    <form className="surface intake-layout" onSubmit={e => void submit(e)}>
+      <fieldset disabled={locked}>
+        <div className="row-between">
+          <h2><UserRound />患者档案</h2>
+          <div className="segments" role="group" aria-label="患者档案">
+            {([false, true] as const).map(value => (
+              <button key={String(value)} type="button" aria-pressed={existing === value}
+                onClick={() => { setExisting(value); setError(""); }}>
+                {value ? "已有患者" : "新建患者"}
+              </button>
+            ))}
+          </div>
+        </div>
+        {existing ? <PatientPicker selected={chosen} onSelect={setChosen} /> : (
+          <div className="form-grid">
+            <label className="form-label">
+              患者姓名或代号
+              <input value={patient} maxLength={80} required autoComplete="off"
+                onChange={e => setPatient(e.target.value)} placeholder="请输入姓名或代号" />
+            </label>
+            <label className="form-label">
+              档案编号（选填）
+              <input value={reference} maxLength={120} autoComplete="off"
+                onChange={e => setReference(e.target.value)} placeholder="请输入档案编号" />
+            </label>
+          </div>
+        )}
+      </fieldset>
+      <fieldset disabled={mode === "audio" ? busy : locked}>
         <div className="input-modes" role="group" aria-label="问诊输入方式">
-          {(
-            [
-              "text",
-              "stream",
-              "audio",
-              ...(deviceGateway ? ["device" as const] : []),
-            ] as const
-          ).map((m) => (
-            <button
-              key={m}
-              aria-pressed={mode === m}
-              className={mode === m ? "active" : ""}
-              disabled={busy || !!created || realtimeSubmitted}
-              onClick={() => setMode(m)}
-            >
-              {
-                {
-                  text: "文字输入",
-                  audio: "上传录音",
-                  stream: "实时语音转写",
-                  device: "设备分段采音",
-                }[m]
-              }
+          {inputModes.map(({ key, label, icon: Icon }) => (key !== "device" || deviceGateway) && (
+            <button type="button" key={key} disabled={locked} aria-pressed={mode === key}
+              onClick={() => { setMode(key); setError(""); }}>
+              <Icon size={18} />{label}
             </button>
           ))}
         </div>
-        <form onSubmit={(e) => void submit(e)}>
-          <fieldset disabled={busy || !!created || realtimeSubmitted}>
-            <label className="form-label">
-              患者档案
-              <select
-                value={existing ? "existing" : "new"}
-                onChange={(e) => {
-                  setExisting(e.target.value === "existing");
-                  setChosen(null);
-                }}
-              >
-                <option value="new">新建患者档案</option>
-                <option value="existing">选择已有患者</option>
-              </select>
-            </label>
-            {existing ? (
-              <PatientPicker selected={chosen} onSelect={setChosen} />
-            ) : (
-              <div className="form-grid">
-                <label className="form-label">
-                  患者姓名或代号
-                  <input
-                    value={patient}
-                    maxLength={80}
-                    required
-                    onChange={(e) => setPatient(e.target.value)}
-                    placeholder="请输入患者姓名或代号"
-                  />
-                </label>
-                <label className="form-label">
-                  患者档案编号（选填）
-                  <input
-                    value={reference}
-                    maxLength={120}
-                    onChange={(e) => setReference(e.target.value)}
-                  />
-                </label>
-              </div>
-            )}
-            {mode === "text" ? (
-              <label className="form-label">
-                问诊对话
-                <textarea
-                  rows={10}
-                  maxLength={20000}
-                  required
-                  value={text}
-                  onChange={(e) => setText(e.target.value)}
-                  placeholder="医生：哪里不舒服？&#10;患者：……"
-                />
-                <small>
-                  {text.length} / 20000 字符 · 每行一段，最多 200 行
-                </small>
-              </label>
-            ) : mode === "audio" ? (
-              <p>
-                进入工作台后上传录音，转写过程中可查看已识别的原句和问诊提醒。
-              </p>
-            ) : mode === "stream" ? (
-              <p>
-                进入后自动开启实时接收。采集端完成识别后，问诊文字会逐句显示；接收结束后可打开病历草稿进行审核。
-              </p>
-            ) : (
-              <div className="realtime-intake">
-                <h3>让问诊文字随对话到达。</h3>
-                <p>
-                  采集设备分段上传音频，识别后的文字在原审核工作台持续显示，病历草稿同步整理。
-                </p>
-                <ol>
-                  <li>关联本次问诊与采集设备</li>
-                  <li>接收原文并逐项核对</li>
-                  <li>结束录音后确认病历</li>
-                </ol>
-                <p>
-                  无需选择录音文件。进入工作台后，根据采集设备状态开始问诊。
-                </p>
-              </div>
-            )}
-          </fieldset>
-          <p className="service-notice">
-            音频和问诊文字将发送至已配置的模型服务，病历草稿须经医生核对确认。
-          </p>
-          <p role="status">{progress}</p>
-          <p className="field-error" role="alert">
-            {error}
-          </p>
-          <div className="page-actions">
-            {created && !busy && (
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => {
-                  onDirtyChange(false);
-                  onComplete(created);
-                }}
-              >
-                打开已保存会话
-              </button>
-            )}
-            <button className="btn btn-primary" disabled={busy || disconnected}>
-              {busy
-                ? "正在处理…"
-                : created
-                  ? "继续处理此会话"
-                  : mode !== "text"
-                    ? "进入问诊工作台 →"
-                    : "生成病历并进入审核 →"}
-            </button>
+        {mode === "text" ? (
+          <label className="form-label">
+            <span className="row-between">问诊对话
+              <small className={lines > 200 ? "field-error" : ""}>{lines} / 200 行 · {text.length} / 20000 字符</small>
+            </span>
+            <textarea rows={8} maxLength={20000} required value={text} onChange={e => setText(e.target.value)}
+              placeholder="每行一段对话，例如&#10;医生：哪里不舒服？&#10;患者：……" />
+          </label>
+        ) : mode === "stream" || mode === "device" ? (
+          <div className="capture-intro">
+            <img alt="" src="/stream.svg" />
+            <div>
+              <h3>{mode === "stream" ? "实时语音转写" : "设备分段采音"}</h3>
+              <p>{mode === "stream"
+                ? "进入后自动开启实时接收。采集端完成识别后，问诊文字会逐句显示；接收结束后可打开病历草稿进行审核。"
+                : "进入工作台后关联采集设备。音频将分段上传，转写与病历草稿会同步更新。"}</p>
+            </div>
           </div>
-          {created && (
-            <p className="small-note">
-              问诊已建立。重试会继续当前会话，不会重复创建。
-            </p>
+        ) : (
+          <AudioFilePicker file={file} onChange={next => { setFile(next); setError(""); }} disabled={busy || !!created?.audio} />
+        )}
+      </fieldset>
+      {created && !busy && <p className="small-note">已创建问诊，重试将继续当前会话。</p>}
+      {error && <p className="field-error" role="alert">{error}</p>}
+      <footer className="intake-footer">
+        <p className="service-notice"><ShieldCheck size={17} />问诊内容将发送至已配置的模型服务，病历须由医生核对确认。</p>
+        <div className="page-actions">
+          {created && !busy && (
+            <button type="button" className="btn btn-secondary" onClick={() => {
+              onDirtyChange(false);
+              onComplete(created);
+            }}>打开已保存会话</button>
           )}
-        </form>
-      </section>
-      <aside className="intake-guidance">
-        <p className="eyebrow">医生始终掌握最终记录</p>
-        <h2>
-          输入只是开始，
-          <br />
-          确认才是定稿。
-        </h2>
-        <p>原文与 AI 问答并排展示，病历按需打开，支持逐项核对与原音回听。</p>
-        <ol>
-          <li>文字与音频均可开始</li>
-          <li>医生修改优先保留</li>
-          <li>确认后锁定为只读</li>
-        </ol>
-      </aside>
-    </div>
+          <button className="btn btn-primary" disabled={busy || disconnected || (mode === "text" && lines > 200)}>
+            {busy
+              ? progress
+              : created
+                ? "继续处理此会话"
+                : mode === "text" ? "生成病历并进入审核"
+                : mode === "audio" ? "上传并进入工作台"
+                : mode === "stream" ? "开启实时转写" : "进入问诊工作台"}
+            {!busy && <ArrowRight size={17} />}
+          </button>
+        </div>
+      </footer>
+    </form>
   );
 }

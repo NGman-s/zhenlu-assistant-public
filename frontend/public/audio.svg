@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 210 180" fill="none">
+  <defs>
+    <linearGradient id="back" x2=".9" y2=".6"><stop stop-color="#ffbc72"/><stop offset="1" stop-color="#fa7940"/></linearGradient>
+    <linearGradient id="paper" x2=".2" y2=".8"><stop stop-color="white"/><stop offset="1" stop-color="#fff0dd"/></linearGradient>
+    <linearGradient id="front" x1=".25" x2=".66" y2="1"><stop stop-color="#ffda99"/><stop offset=".35" stop-color="#ffbc70"/><stop offset="1" stop-color="#ff874e"/></linearGradient>
+    <linearGradient id="shine" x1=".3" y2="1"><stop stop-color="#fff3cc"/><stop offset="1" stop-color="#ff8943"/></linearGradient>
+    <filter id="shadow" x="-55%" y="-60%" width="210%" height="240%"><feDropShadow dx="4" dy="10" stdDeviation="8" flood-color="#d86626" flood-opacity=".28"/></filter>
+    <filter id="small" x="-65%" y="-65%" width="230%" height="230%"><feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#d95712" flood-opacity=".26"/></filter>
+  </defs>
+  <g transform="rotate(-10 108 94)" filter="url(#shadow)">
+    <path d="M49 129V46q0-12 12-12h31q6 0 10 6l7 9h42q13 0 13 13v67q0 13-13 13H62q-13 0-13-13" fill="url(#back)"/>
+    <g transform="rotate(14 115 72)" filter="url(#small)">
+      <rect x="75" y="26" width="79" height="97" rx="9" fill="url(#paper)" stroke="#fff"/>
+      <path d="M87 50h38m-38 11h49" stroke="#ffdaa5" stroke-width="5" stroke-linecap="round"/>
+    </g>
+    <path d="M49 127l-8-45q-2-13 12-13h101q12 0 13 12l6 49q1 13-13 13H63q-12 0-14-16" fill="url(#front)" stroke="url(#shine)" stroke-width="2" filter="url(#small)"/>
+    <path d="M47 79q1-5 8-5h67" stroke="#fff1c7" stroke-width="2" stroke-linecap="round" opacity=".64"/>
+    <path d="M83 102v8m9-14v20m9-29v38m9-28v18m9-24v30m9-20v10" stroke="white" stroke-width="5.6" stroke-linecap="round" filter="url(#small)"/>
+  </g>
+</svg>

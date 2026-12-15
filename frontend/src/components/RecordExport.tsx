@@ -45,7 +45,7 @@ export function RecordExport({
   return (
     <Modal
       title="复制与导出已确认记录"
-      subtitle={`${workspace.patient_name} · 第 ${record.version} 版`}
+      subtitle={[workspace.patient_name, workspace.patient_ref, `第 ${record.version} 版`].filter(Boolean).join(" · ")}
       onClose={onClose}
       footer={
         <>
@@ -81,7 +81,8 @@ export function RecordExport({
         当前模板输出 {output.items.length}{" "}
         个字段。仅使用已确认记录，不读取未确认草稿。
       </p>
-      <div className="export-fields">
+      <details className="export-fields">
+        <summary>逐字段复制</summary>
         {output.items.map((r) => (
           <div key={r.key}>
             <span>{r.title}</span>
@@ -93,7 +94,7 @@ export function RecordExport({
             </button>
           </div>
         ))}
-      </div>
+      </details>
       <p role="status">{status}</p>
       {manual !== null && (
         <textarea

@@ -1,3 +1,4 @@
+import { FileText, PanelRightClose, PanelRightOpen, ShieldCheck } from "lucide-react";
 import { AssistantChat } from "./AssistantChat";
 import { AssistantAdvice } from "./AssistantAdvice";
 import { LiveTranscriptControl } from "./LiveTranscriptControl";
@@ -112,7 +113,7 @@ export function Workspace({
   const [realtimeFresh, setRealtimeFresh] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [mobilePane, setMobilePane] = useState("transcript");
-  const [sourceOpen, setSourceOpen] = useState(false);
+  const [sourceView, setSourceView] = useState<{ unsaved?: string } | null>(null);
   const [transcriptOnly, setTranscriptOnly] = useState(false);
   const [guidanceSources, setGuidanceSources] = useState<string[] | null>(null);
   const actionRunning = useRef(false);
@@ -287,11 +288,12 @@ export function Workspace({
   async function handleCopy(): Promise<void> {
     setExportOpen(true);
   }
-  function handleSelectSource(fieldKey: string) {
+  function handleSelectSource(fieldKey: string, unsaved?: string) {
     setGuidanceSources(null);
     setSelectedFieldKey(fieldKey);
     setSourceFocusToken((token) => token + 1);
-    setSourceOpen(true);
+    setDraftView({ field: fieldKey });
+    setSourceView({ unsaved });
   }
 
   const sourceField =
@@ -299,7 +301,8 @@ export function Workspace({
     null;
   const highlightIds =
     guidanceSources ??
-    (sourceOpen ? (sourceField?.sources.map((source) => source.id) ?? []) : []);
+    (sourceView ? (sourceField?.sources.map((source) => source.id) ?? []) : []);
+  const awaitingContent = !workspace.transcript && !workspace.realtime && !workspace.draft;
 
   function locateSentences(ids: string[]) {
     setGuidanceSources(ids);
@@ -311,11 +314,18 @@ export function Workspace({
     <div
       className="workspace consultation-workspace chat-workspace"
       data-transcript-only={transcriptOnly}
+      data-awaiting-content={awaitingContent}
     >
       <header className="workspace-header">
         <div className="workspace-title-block">
           <div className="title-line">
             <h1>{workspace.patient_name}</h1>
+            {!(workspace.status === "transcribing" && transcript?.provider === "live-input") && (
+              <span className={`status-chip tone-${statusTone(workspace.status)}`} data-status={workspace.status}>
+                <span className="status-dot" aria-hidden="true" />
+                {workspace.status_label}
+              </span>
+            )}
             {workspace.realtime && (
               <RealtimeStatus
                 workspace={workspace}
@@ -324,41 +334,40 @@ export function Workspace({
                 onFreshness={setRealtimeFresh}
               />
             )}
-            {!workspace.realtime && <LiveTranscriptControl workspace={workspace} fresh={live.fresh} error={live.error || actionError || ""} busy={!!busy} disabled={deviceDisconnected || chatBusy} manualDirty={manualDirty} onStart={beginStream} onFinish={finishStream} />}
-            {workspace.patient_ref ? (
-              <span className="patient-ref">{workspace.patient_ref}</span>
-            ) : null}
+            {!workspace.realtime && (!workspace.audio || transcript?.provider === "live-input") && (
+              <LiveTranscriptControl workspace={workspace} fresh={live.fresh} error={live.error || actionError || ""} busy={!!busy} disabled={deviceDisconnected || chatBusy} manualDirty={manualDirty} onStart={beginStream} onFinish={finishStream} />
+            )}
           </div>
           <p className="workspace-meta">
+            {workspace.patient_ref && <span>档案 {workspace.patient_ref}</span>}
             <span title={workspace.id}>
               会话 {workspace.id.slice(0, 8).toUpperCase()}
             </span>
           </p>
         </div>
-        <div className="workspace-header-actions">
-          <button className="btn btn-primary btn-small" onClick={() => openDraft()} aria-haspopup="dialog">{workspace.draft?.status === "confirmed" ? "查看病历" : "病历草稿"}{draftDirty ? " · 未保存" : ""}</button>
+        <div className="workspace-header-actions" hidden={awaitingContent}>
           <button
             className="btn btn-secondary btn-small transcript-focus-toggle"
             aria-pressed={transcriptOnly}
             onClick={() => setTranscriptOnly((v) => !v)}
           >
+            {transcriptOnly ? <PanelRightOpen size={16} /> : <PanelRightClose size={16} />}
             {transcriptOnly ? "展开 AI 问答" : "专注转写"}
           </button>
-          <span
-            className={`status-chip tone-${statusTone(workspace.status)}`}
-            data-status={workspace.status}
-          >
-            <span className="status-dot" aria-hidden="true" />
-            {workspace.status_label}
-          </span>
+          {workspace.latest_record && (
+            <button className="btn btn-secondary btn-small" onClick={handleCopy} aria-haspopup="dialog">
+              复制与导出
+            </button>
+          )}
+          <button className="btn btn-primary btn-small" onClick={() => openDraft()} aria-haspopup="dialog">
+            <FileText size={17} />
+            {workspace.draft?.status === "confirmed" ? "查看病历" : "病历草稿"}{draftDirty ? " · 未保存" : ""}
+          </button>
         </div>
       </header>
 
-      <p className="service-notice">
-        音频和问诊文字将发送至已配置的模型服务，病历草稿须经医生核对确认。
-      </p>
       {!workspace.realtime && (
-        <>
+        <div className="consultation-tools">
           <FollowUpPanel
             session={workspace}
             actor={actor}
@@ -424,7 +433,7 @@ export function Workspace({
                 )}
               </div>
             )}
-        </>
+        </div>
       )}
 
       {workspace.status === "failed" && workspace.error_message ? (
@@ -453,7 +462,7 @@ export function Workspace({
         </div>
       ) : null}
 
-      <div className="review-tabs" role="group" aria-label="工作台视图">
+      <div className="review-tabs" role="group" aria-label="工作台视图" hidden={awaitingContent}>
         {[
           ["transcript", "问诊转写"],
           ["chat", "AI 问答"],
@@ -491,7 +500,7 @@ export function Workspace({
             live={live.snapshot}
           />
         </div>
-        <AssistantChat
+        {!awaitingContent && <AssistantChat
           key={workspace.id}
           workspace={workspace}
           disabled={deviceDisconnected || !!busy}
@@ -512,9 +521,20 @@ export function Workspace({
               onLocate={locateSentences}
             />
           }
-        />
+        />}
       </div>
-      <Modal open={!!draftView && !sourceOpen && !exportOpen} initialFocusId={draftView?.field && `draft-label-${draftView.field}`} className="draft-dialog" title="病历草稿与审核" subtitle="收起后保留本次未保存输入，确认后才能导出正式病历。" onClose={() => setDraftView(null)} closeDisabled={!!busy}>
+      <p className="service-notice">
+        <ShieldCheck size={16} />问诊内容将发送至已配置的模型服务，AI 建议与病历草稿须由医生核对。
+      </p>
+      <Modal
+        open={!!draftView && !sourceView && !exportOpen}
+        initialFocusId={draftView?.field && `draft-label-${draftView.field}`}
+        className="draft-dialog"
+        title={workspace.confirmed_version ? "已确认病历" : "病历草稿与审核"}
+        subtitle={[workspace.patient_name, workspace.patient_ref, "会话 " + workspace.id.slice(0, 8).toUpperCase()].filter(Boolean).join(" · ")}
+        onClose={() => setDraftView(null)}
+        closeDisabled={!!busy}
+      >
         <DraftPanel
           workspace={workspace}
           busy={chatBusy ? "generate" : busy}
@@ -535,16 +555,18 @@ export function Workspace({
           onDirtyChange={setDraftDirty}
         />
       </Modal>
-      {sourceOpen && (
+      {sourceView && (
         <Modal
           className="source-drawer"
           title="来源核对"
-          subtitle="核对字段原句，必要时回听对应音频。"
-          onClose={() => setSourceOpen(false)}
+          subtitle={[workspace.patient_name, workspace.patient_ref].filter(Boolean).join(" · ")}
+          footer={<button className="btn btn-primary" onClick={() => setSourceView(null)}>返回病历</button>}
+          onClose={() => setSourceView(null)}
         >
           <SourcePanel
             workspace={workspace}
             field={sourceField}
+            unsaved={sourceView.unsaved}
             onSelectField={handleSelectSource}
           />
         </Modal>
