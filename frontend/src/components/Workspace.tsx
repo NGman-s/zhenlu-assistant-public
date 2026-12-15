@@ -1,4 +1,4 @@
-import { FileText, PanelRightClose, PanelRightOpen, ShieldCheck } from "lucide-react";
+import { ArrowLeft, FileText, PanelRightClose, PanelRightOpen, ShieldCheck } from "lucide-react";
 import { AssistantChat } from "./AssistantChat";
 import { AssistantAdvice } from "./AssistantAdvice";
 import { LiveTranscriptControl } from "./LiveTranscriptControl";
@@ -45,6 +45,7 @@ interface WorkspaceProps {
   notify: (tone: ToastTone, message: string) => void;
   onWorkspaceUpdated: (workspace: SessionDetail) => void;
   onOpenSession: (id: string) => void;
+  onBackToList: () => void;
   onDirtyChange: (dirty: boolean) => void;
 }
 
@@ -57,6 +58,7 @@ export function Workspace({
   notify,
   onWorkspaceUpdated,
   onOpenSession,
+  onBackToList,
   onDirtyChange,
 }: WorkspaceProps) {
   const live = useLiveConsultation(saved.id, !saved.realtime);
@@ -317,6 +319,16 @@ export function Workspace({
       data-awaiting-content={awaitingContent}
     >
       <header className="workspace-header">
+        <button
+          type="button"
+          className="btn btn-secondary btn-small workspace-back"
+          onClick={onBackToList}
+          disabled={itemBusy || !!busy || chatBusy}
+          title="返回问诊列表，不结束本次问诊"
+        >
+          <ArrowLeft size={17} aria-hidden="true" />
+          返回工作台
+        </button>
         <div className="workspace-title-block">
           <div className="title-line">
             <h1>{workspace.patient_name}</h1>
@@ -498,6 +510,7 @@ export function Workspace({
             onManualSave={handleManualTranscript}
             onDirtyChange={setManualDirty}
             live={live.snapshot}
+            fresh={workspace.realtime ? realtimeFresh : live.fresh}
           />
         </div>
         {!awaitingContent && <AssistantChat

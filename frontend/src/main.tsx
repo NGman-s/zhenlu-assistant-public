@@ -7,6 +7,7 @@ import "./product.css";
 import "./consultation.css";
 import "./chat.css";
 import "./preferences.css";
+import "./login.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

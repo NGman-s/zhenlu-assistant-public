@@ -7,6 +7,12 @@
   display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
 }
 .workspace-header, .consultation-tools, .audio-range-controls { justify-content: space-between; }
+.workspace-header .workspace-back {
+  min-height: 38px;
+  margin-right: 8px;
+  font-size: 14px;
+  flex: none;
+}
 .workspace-title-block { min-width: 0; flex: 1 1 300px; overflow-wrap: anywhere; }
 .title-line h1 { font-size: 23px; }
 .workspace-meta { color: var(--muted); font-size: 13px; gap: 4px 16px; margin-top: 4px; }
@@ -142,3 +148,27 @@
   .empty-panel { padding: 20px 12px; }
   .realtime-chunk { grid-template-columns: 1fr 1fr; }
 }
+
+.segment-content .inline-hint {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-top: 11px;
+  padding: 11px 15px;
+  border-radius: 8px;
+  background: #fff5df;
+  color: #6c4309;
+  font-size: 15px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.inline-hint strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #935200;
+  font-size: 14px;
+  white-space: nowrap;
+}
+.inline-hint[data-asked="true"] { background: #f2f5fa; color: var(--ink-soft); }
+.inline-hint[data-asked="true"] strong { color: inherit; }

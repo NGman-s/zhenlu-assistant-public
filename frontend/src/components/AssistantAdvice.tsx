@@ -4,7 +4,7 @@ import { guidanceAnchor, validGuidance } from "../guidance";
 import type { GuidanceItem, GuidanceStatus, SessionDetail } from "../types";
 import { ConsultationGuidance } from "./ConsultationGuidance";
 
-const categories: Record<string, string> = {
+export const categories: Record<string, string> = {
   follow_up: "建议追问",
   clarification: "待核实",
   red_flag: "重要线索",

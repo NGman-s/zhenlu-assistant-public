@@ -15,7 +15,8 @@ type RecordsProps = {
   onRetry: () => void;
   onShowAll: (filter: RecordFilter) => void;
 } & (
-  | { view: "home" | "workbench" }
+  | { view: "home" }
+  | { view: "workbench"; filter: RecordFilter; onFilter: (filter: RecordFilter) => void }
   | {
       view: "records";
       filter: RecordFilter;
@@ -30,11 +31,12 @@ const filters = { all: "全部", pending: "待处理", confirmed: "已确认" };
 
 export function Records(props: RecordsProps) {
   const { sessions, loading, error, view, onOpen, onShowAll } = props;
-  const [localFilter, setLocalFilter] = useState<RecordFilter>(view === "workbench" ? "pending" : "all");
+  const [localFilter, setLocalFilter] = useState<RecordFilter>("all");
   const [oldestFirst, setOldestFirst] = useState(false);
   const [page, setPage] = useState(1);
   const full = props.view === "records";
-  const filter = full ? props.filter : localFilter;
+  const filter = props.view === "home" ? localFilter : props.filter;
+  const setFilter = props.view === "home" ? setLocalFilter : props.onFilter;
   const query = full ? props.query.trim().toLowerCase() : "";
   const matches = query
     ? sessions.filter(s => [s.patient_name, s.patient_ref, s.id].some(v => v?.toLowerCase().includes(query)))
@@ -53,10 +55,8 @@ export function Records(props: RecordsProps) {
   }
   const unavailable = Boolean(error && !sessions.length);
   function reset() {
-    if (full) {
-      props.onSearch("");
-      props.onFilter("all");
-    } else setLocalFilter("all");
+    if (full) props.onSearch("");
+    setFilter("all");
     setPage(1);
   }
   return (
@@ -67,8 +67,7 @@ export function Records(props: RecordsProps) {
           {(Object.keys(filters) as RecordFilter[]).map(key => (
             <button key={key} aria-pressed={filter === key}
               onClick={() => {
-                if (full) props.onFilter(key);
-                else setLocalFilter(key);
+                setFilter(key);
                 setPage(1);
               }}>
               {filters[key]}

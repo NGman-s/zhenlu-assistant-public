@@ -1,3 +1,5 @@
+import { ArrowRight, Eye, EyeOff, LockKeyhole, UserRound } from "lucide-react";
+import { VoiceField } from "./components/VoiceField";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { errorMessage } from "./utils";
 
@@ -182,6 +184,7 @@ export function AuthBoundary({
     accessAllowed = false;
     setSession(null);
     setLocked(true);
+    setVisible(false);
     setAccount("");
     setPassword("");
     setMessage("");
@@ -195,28 +198,38 @@ export function AuthBoundary({
       )}
       {locked && (
         <div className="login-page">
+          <section className="login-cover" aria-label="诊录助手">
+            <div className="product-brand"><img width="40" height="40" src="/favicon.svg" alt="" />诊录助手</div>
+            <div className="cover-title">
+              <h2>让记录跟上问诊</h2>
+              <p>实时转写医患对话，核对病历时随时回看原话。</p>
+            </div>
+            <VoiceField />
+          </section>
           <section className="login-form-area">
             <form
               onSubmit={(event) => void login(event)}
               className="login-form"
             >
-              <div className="product-brand"><img width="36" height="36" src="/favicon.svg" alt="" />诊录助手</div>
-              <h1>{session ? "重新登录以继续" : "登录医生工作空间"}</h1>
+              <h1>{session ? "重新登录" : "医生登录"}</h1>
+              <p className="login-description">登录后进入您的问诊工作空间</p>
+              {message && !message.includes("密码") && <p className="auth-alert" role="alert">{message}</p>}
               <label>
-                账号
-                <input
+                医生账号
+                <span className="credential"><UserRound size={18} />
+                <input placeholder="请输入账号"
                   autoComplete="username"
                   value={account}
                   onChange={(e) => setAccount(e.target.value)}
                   required
                   disabled={!ready || busy}
-                />
+                /></span>
               </label>
               <label>
                 密码
-                <div className="password-input">
+                <span className="password-input credential"><LockKeyhole size={18} />
                   <input
-                    aria-label="密码"
+                    aria-label="密码" placeholder="请输入密码"
                     type={visible ? "text" : "password"}
                     autoComplete="current-password"
                     value={password}
@@ -230,22 +243,20 @@ export function AuthBoundary({
                     aria-pressed={visible}
                     onClick={() => setVisible(!visible)}
                   >
-                    {visible ? "隐藏" : "显示"}
+                    {visible ? <EyeOff size={19}/> : <Eye size={19}/>}
                   </button>
-                </div>
+                </span>
               </label>
-              <p className="field-error" role="alert">
-                {message}
-              </p>
+              {message.includes("密码") && <p className="field-error" role="alert">{message}</p>}
               <button className="btn btn-primary" disabled={!ready || busy}>
                 {!ready
                   ? "正在验证登录…"
                   : busy
                     ? "正在登录…"
-                    : "登录工作空间"}
+                    : <>登录工作空间 <ArrowRight size={18}/></>}
               </button>
               <p className="small-note">
-                账号或密码遇到问题，请联系机构管理员。
+                如需开通账号或重置密码，请联系机构管理员。
               </p>
             </form>
           </section>
