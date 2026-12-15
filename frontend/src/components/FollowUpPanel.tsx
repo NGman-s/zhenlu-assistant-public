@@ -103,10 +103,12 @@ export function FollowUpPanel({
   );
   useEffect(() => onDirtyChange(unsaved), [unsaved, onDirtyChange]);
   return (
-    <section className="card follow-up-panel">
-      <details open={Boolean(previous || review)}>
+    <section className="follow-up-panel">
+      <details>
         <summary>
-          复诊回顾与随访事项
+          复诊回顾与随访
+          {previous || review ? " · 有上次病历" : ""}
+          {loadError && " · 读取失败"}
           {items?.length ? `（${items.length}）` : ""}
         </summary>
         {loadError && (

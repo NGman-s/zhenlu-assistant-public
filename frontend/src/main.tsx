@@ -5,10 +5,11 @@ import "./styles.css";
 import "./workbench.css";
 import "./product.css";
 import "./consultation.css";
+import "./chat.css";
+import "./preferences.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <App />
   </StrictMode>,
 );
-import "./chat.css";

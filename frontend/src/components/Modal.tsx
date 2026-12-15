@@ -1,5 +1,6 @@
 import { useEffect, useRef, useId, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { X } from "lucide-react";
 
 let openModalCount = 0;
 let originalOverflow = "";
@@ -113,12 +114,12 @@ export function Modal({
           </div>
           <button
             type="button"
-            className="modal-close"
+            className="icon-btn modal-close"
             onClick={onClose}
             disabled={closeDisabled}
             aria-label="关闭对话框"
           >
-            ×
+            <X size={20} />
           </button>
         </header>
         <div className="modal-body">{children}</div>

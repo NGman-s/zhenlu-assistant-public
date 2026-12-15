@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 210 180" fill="none">
+  <defs>
+    <linearGradient id="cover" x2=".3" y2=".99"><stop stop-color="#d7c7ff"/><stop offset=".5" stop-color="#ad91ff"/><stop offset="1" stop-color="#8364ec"/></linearGradient>
+    <linearGradient id="sheet" x2=".6" y2="1"><stop stop-color="#fff"/><stop offset=".6" stop-color="#fbfaff"/><stop offset="1" stop-color="#ddd5ff"/></linearGradient>
+    <linearGradient id="pen"><stop stop-color="#9675fb"/><stop offset=".2" stop-color="#c8b3ff"/><stop offset=".56" stop-color="#a37bff"/><stop offset="1" stop-color="#6942e7"/></linearGradient>
+    <linearGradient id="rim"><stop stop-color="#d4c4fb"/><stop offset=".35" stop-color="white"/><stop offset="1" stop-color="#b6a8ed"/></linearGradient>
+    <filter id="shadow" x="-60%" y="-45%" width="240%" height="215%">
+      <feDropShadow dx="4" dy="10" stdDeviation="8" flood-color="#6744ca" flood-opacity=".24"/>
+    </filter>
+    <filter id="small" x="-100%" y="-40%" width="300%" height="190%">
+      <feDropShadow dx="2" dy="4" stdDeviation="3" flood-color="#4f21b4" flood-opacity=".32"/>
+    </filter>
+  </defs>
+  <g transform="rotate(-12 101 90)" filter="url(#shadow)">
+    <rect x="55" y="33" width="95" height="119" rx="13" fill="#7555dd"/>
+    <rect x="53" y="30" width="95" height="119" rx="13" fill="url(#cover)" stroke="#d3bfff"/>
+    <rect x="61" y="38" width="79" height="103" rx="8" fill="url(#sheet)" stroke="#fff" stroke-width="1.5"/>
+    <path d="M87 26h5a9 9 0 0 1 18 0h5a6 6 0 0 1 6 6v9a4 4 0 0 1-4 4H85a4 4 0 0 1-4-4v-9a6 6 0 0 1 6-6Z" fill="url(#cover)" filter="url(#small)"/>
+    <circle cx="101" cy="26" r="3.4" fill="#f5f0ff"/>
+    <path d="M75 64h18m-9-9v18" stroke="#9876f4" stroke-width="6" stroke-linecap="round"/>
+    <path d="M76 88h48m-48 13h48m-48 13h29" stroke="#cdc0fc" stroke-width="5.5" stroke-linecap="round"/>
+  </g>
+  <g transform="rotate(34 143 101)" filter="url(#small)">
+    <path d="M132 142v-89a11 11 0 0 1 22 0v89l-9 17a2 2 0 0 1-4 0z" fill="url(#pen)"/>
+    <path d="M132 141h22l-9 18a2 2 0 0 1-4 0zM132 63h22v6h-22z" fill="url(#rim)"/>
+    <path d="M138 153h10l-3 6a2 2 0 0 1-4 0z" fill="#714aed"/>
+    <path d="M136 54q0-7 7-8m-7 29v57" stroke="white" stroke-opacity=".44" stroke-width="2" stroke-linecap="round"/>
+  </g>
+</svg>

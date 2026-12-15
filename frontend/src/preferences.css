@@ -1,0 +1,69 @@
+.template-layout { display: grid; grid-template-columns: minmax(258px, .4fr) minmax(0,1fr); gap: 22px; align-items: start; }
+.template-choice {
+  background: white; border: 1px solid var(--line); border-radius: 10px; width: 100%;
+  text-align: left; padding: 12px 14px; margin-top: 14px; font-weight: 600; overflow-wrap: anywhere;
+}
+.template-choice small { display: block; color: var(--muted); margin-top: 4px; font-size: 12px; font-weight: 400; }
+.template-choice:hover { border-color: var(--accent); }
+.template-choice.active { border-color: #afc6fe; background: var(--accent-soft); color: var(--accent-dark); }
+.template-layout .small-note { margin: 16px 0; }
+.template-sample { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 22px; }
+.template-sample h2 svg { color: var(--purple); }
+.template-preview { background: #f7f5ff; padding: 18px; color: #4a416d; border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 15px; }
+.template-rows { margin-block: 22px; }
+.template-legend, .template-config-row {
+  display: grid; grid-template-columns: 40px 1fr 1.1fr 1fr 76px; gap: 15px;
+  align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line-soft);
+}
+.template-legend { color: var(--muted); padding-block: 5px 10px; font-size: 13px; }
+.template-legend span:first-child, .template-legend span:last-child, .template-controls label { text-align: center; }
+.template-controls, .template-inputs { display: contents; }
+.template-inputs label { min-width: 0; }
+.template-inputs input:not([type]), .template-inputs select { padding: 8px 9px; }
+.template-controls > div { grid-column: 5; grid-row: 1; display: flex; gap: 6px; }
+.template-controls .btn { padding: 4px 8px; }
+.template-config-row:has(input:not(:checked)[type="checkbox"]) .template-inputs label { opacity: .6; }
+.template-layout .page-actions { margin-top: 24px; }
+@media (min-width: 761px) {
+  .template-config-row label > span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+}
+@media (max-width: 1040px) {
+  .template-layout { grid-template-columns: minmax(0,1fr); gap: 16px; }
+  .template-choice { max-width: 250px; margin-right: 9px; vertical-align: top; }
+  .template-layout .small-note { margin: 12px 0 0; }
+  .template-sample { margin-top: 14px; padding-top: 12px; }
+  .template-preview { max-height: 145px; overflow: auto; }
+}
+@media (max-width: 760px) {
+  .template-legend { display: none; }
+  .template-rows { margin-block: 10px; }
+  .template-config-row { display: block; padding: 12px 0 18px; }
+  .template-controls { display: flex; align-items: center; justify-content: space-between; }
+  .template-controls input { margin-right: 7px; }
+  .template-inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 9px; }
+  .template-inputs label > span { display: block; margin-bottom: 4px; font-size: 12px; color: var(--muted); }
+  .template-inputs label:nth-child(2) { grid-column: span 2; grid-row: 2; }
+  .template-choice { margin-right: 0; max-width: none; }
+  .template-layout .page-actions { gap: 6px; }
+  .template-layout .page-actions .btn { font-size: 13px; flex: 1; padding-inline: 5px; }
+}
+
+/* Auth mode can be enabled independently of the local workspace. */
+.authentication-locked .modal-backdrop { visibility: hidden; pointer-events: none; }
+.login-page {
+  position: fixed; inset: 0; z-index: 150; overflow: auto; display: grid; padding: 20px;
+  background: radial-gradient(ellipse at 10% 10%,#e1eaff,transparent 65%),
+              radial-gradient(ellipse at 88% 90%,#eee7ff,transparent 65%),var(--bg);
+}
+.login-form-area {
+  margin: auto; width: min(430px,100%); padding: clamp(22px,4vw,42px); background: white;
+  border: 1px solid var(--line); border-radius: 20px; box-shadow: 0 20px 68px #334e9912;
+}
+.login-form h1 { font-size: 23px; margin: 28px 0 18px; }
+.login-form label { display: block; color: var(--ink-soft); margin-top: 14px; }
+.login-form input { margin-top: 7px; }
+.password-input { position: relative; }
+.password-input input:not([type="checkbox"]) { padding-right: 60px; }
+.password-input button { position: absolute; right: 14px; top: 17px; color: var(--accent); }
+.login-form .btn { width: 100%; margin: 20px 0 12px; }
+.login-form .small-note { text-align: center; }

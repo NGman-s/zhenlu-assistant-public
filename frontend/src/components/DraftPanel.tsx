@@ -1,4 +1,3 @@
-import { sourcePlayable } from "../realtime";
 import { useEffect, useRef, useState } from "react";
 import type { BusyAction, Draft, SessionDetail } from "../types";
 import { formatDateTime } from "../utils";
@@ -9,7 +8,7 @@ interface DraftPanelProps {
   deviceDisconnected: boolean;
   busy: BusyAction;
   selectedFieldKey: string | null;
-  onSelectField: (fieldKey: string) => void;
+  onSelectField: (fieldKey: string, unsaved?: string) => void;
   onGenerate: () => void;
   onSave: (
     fields: Array<{
@@ -36,15 +35,6 @@ function DraftEmpty({
 >) {
   return (
     <section className="card draft-card">
-      <header className="card-header">
-        <div>
-          <div className="heading-row">
-            <h2>病历草稿</h2>
-            <span className="badge badge-outline">尚未生成</span>
-          </div>
-        </div>
-      </header>
-
       <div className="empty-panel draft-empty">
         {workspace.transcript ? (
           <>
@@ -149,6 +139,8 @@ function DraftEditor({
   }, [dirty, onDirtyChange]);
   const record = workspace.latest_record;
   const nextVersion = workspace.confirmed_version + 1;
+  const checkedCount = draft.fields.filter(field => reviewed[field.key]).length;
+  const unchecked = draft.fields.find(field => !reviewed[field.key]);
 
   function updateValue(fieldKey: string, value: string) {
     setValues((current) => ({ ...current, [fieldKey]: value }));
@@ -220,20 +212,22 @@ function DraftEditor({
       <header className="card-header">
         <div>
           <div className="heading-row">
-            <h2>病历草稿</h2>
             <span
               className={`badge ${draft.is_mock ? "badge-history" : "badge-outline"}`}
             >
-              {draft.is_mock ? "含历史模拟内容" : "AI 草稿"}
+              {draft.is_mock ? "含历史模拟内容" : "AI 生成"}
             </span>
             {draft.has_doctor_edits ? (
               <span className="badge badge-doctor">含医生修改</span>
             ) : null}
-            {confirmed ? (
-              <span className="badge badge-confirmed">已确认</span>
-            ) : null}
           </div>
         </div>
+        {!confirmed && (
+          <div className="review-progress" role="status">
+            <progress value={checkedCount} max={draft.fields.length} />
+            已核对 {checkedCount} / {draft.fields.length}
+          </div>
+        )}
       </header>
 
       {confirmed && record ? (
@@ -289,7 +283,7 @@ function DraftEditor({
                 <button
                   type="button"
                   className={`source-link${selected ? " selected" : ""}`}
-                  onClick={() => onSelectField(field.key)}
+                  onClick={() => onSelectField(field.key, fieldDirty && !confirmed ? values[field.key] : undefined)}
                   aria-pressed={selected}
                 >
                   {field.sources.length > 0
@@ -376,30 +370,6 @@ function DraftEditor({
                   本次审核保留医生内容；确认将使用当前字段。
                 </p>
               )}
-              {(workspace.audio || workspace.realtime) &&
-                workspace.transcript?.has_reliable_timestamps && (
-                  <div className="field-audio-sources">
-                    {field.sources
-                      .filter((source) => sourcePlayable(workspace, source))
-                      .map((source, index) => (
-                        <button
-                          type="button"
-                          className="text-btn"
-                          key={source.id}
-                          onClick={() => {
-                            onSelectField(field.key);
-                            window.dispatchEvent(
-                              new CustomEvent("zhenlu:play-source", {
-                                detail: { sessionId: workspace.id, source },
-                              }),
-                            );
-                          }}
-                        >
-                          回听来源 {index + 1}
-                        </button>
-                      ))}
-                  </div>
-                )}
               {(field.origin === "doctor" && field.edited_at) ||
               (field.sources.length === 0 &&
                 !field.is_unmentioned &&
@@ -438,7 +408,7 @@ function DraftEditor({
             </details>
           ) : null}
           <p className="locked-note">
-            确认版本已单独保存并锁定，当前页面不能继续修改。医生修改与自动草稿已分别保留。
+            病历已锁定。复制与导出仅使用确认版本。
           </p>
         </>
       ) : (
@@ -463,6 +433,11 @@ function DraftEditor({
           </div>
 
           <div className="draft-actions">
+            {unchecked && !dirty && <button type="button" className="text-btn next-review" onClick={() => {
+              const label = document.getElementById(`draft-label-${unchecked.key}`);
+              label?.focus({ preventScroll: true });
+              label?.scrollIntoView({ block: "center" });
+            }}>待核对 · {unchecked.label}</button>}
             <button
               type="button"
               className="btn btn-ghost"
@@ -494,8 +469,8 @@ function DraftEditor({
                 setIdentityChecked(false);
                 setDialog("confirm");
               }}
-              disabled={anyBusy || dirty || deviceDisconnected}
-              title={dirty ? "请先保存修改" : undefined}
+              disabled={anyBusy || dirty || deviceDisconnected || !!unchecked}
+              title={dirty ? "请先保存修改" : unchecked ? "请先核对全部字段" : undefined}
             >
               {busy === "confirm" ? "确认中…" : "确认病历"}
             </button>
@@ -553,7 +528,7 @@ function DraftEditor({
             <dl>
               <div>
                 <dt>患者</dt>
-                <dd>{workspace.patient_name}</dd>
+                <dd>{workspace.patient_name}{workspace.patient_ref && ` · ${workspace.patient_ref}`}</dd>
               </div>
               <div>
                 <dt>字段</dt>

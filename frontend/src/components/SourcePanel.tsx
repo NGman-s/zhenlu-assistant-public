@@ -6,12 +6,14 @@ import { formatTimestamp } from "../utils";
 interface SourcePanelProps {
   workspace: SessionDetail;
   field: DraftField | null;
+  unsaved?: string;
   onSelectField: (fieldKey: string) => void;
 }
 
 export function SourcePanel({
   workspace,
   field,
+  unsaved,
   onSelectField,
 }: SourcePanelProps) {
   const transcript = workspace.transcript;
@@ -69,9 +71,13 @@ export function SourcePanel({
             </div>
           </div>
 
-          {field.origin === "doctor" ? (
+          <div className="source-value">
+            {unsaved !== undefined && <span className="badge badge-dirty">未保存</span>}
+            <p>{unsaved ?? field.value}</p>
+          </div>
+          {field.origin === "doctor" || unsaved !== undefined ? (
             <p className="source-caution">
-              当前字段含医生修改。以下来源是系统草稿生成时关联的原文，不自动代表修改后的新内容。
+              当前字段有修改，请将修改内容与生成草稿时关联的原文逐句核对。
             </p>
           ) : null}
 
