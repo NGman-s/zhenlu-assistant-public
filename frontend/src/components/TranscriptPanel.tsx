@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import type { BusyAction, SessionDetail } from "../types";
 import { guidanceAnchor, validGuidance } from "../guidance";
+import { categories } from "./AssistantAdvice";
 import { SpeakerChip } from "./SpeakerChip";
-import { AudioLines } from "lucide-react";
+import { AudioLines, Sparkles } from "lucide-react";
 import { formatTimestamp } from "../utils";
 import { visibleAdvice, type LiveSnapshot } from "../consultation";
 
 interface TranscriptPanelProps {
   live: LiveSnapshot | null;
+  fresh: boolean;
   workspace: SessionDetail;
   busy: BusyAction;
   highlightIds: string[];
@@ -40,28 +42,47 @@ export function TranscriptPanel({
   onManualSave,
   onDirtyChange,
   live,
+  fresh,
 }: TranscriptPanelProps) {
   const transcript = workspace.transcript;
   const dialogue = workspace.dialogue?.transcript_id === transcript?.id ? workspace.dialogue : null;
   const liveRoles = live?.transcript?.id === transcript?.id && !workspace.confirmed_version
     ? live?.speaker_roles : undefined;
   const turns = new Map((dialogue?.turns ?? liveRoles ?? []).map((turn) => [turn.segment_id, turn]));
-  const hintToneBySentence = new Map<string, "follow_up" | "verify">();
   const segments = transcript?.segments ?? [];
   const advice = visibleAdvice(live, workspace);
-  for (const suggestion of advice?.run.suggestions ?? []) {
-    const anchor = guidanceAnchor({ source_ids: suggestion.sources.map(source => source.id) }, segments);
-    if (anchor && hintToneBySentence.get(anchor) !== "verify") {
-      hintToneBySentence.set(anchor, suggestion.category === "follow_up" ? "follow_up" : "verify");
+  type Hint = { id: string; label: string; text: string; asked: boolean };
+  const hints = new Map<string, Hint[]>();
+  function addHint(anchor: string | null, id: string, label: string, text: string, status = "open") {
+    if (!anchor || !text.trim() || (status !== "open" && status !== "asked")) return;
+    const group = hints.get(anchor) ?? [];
+    group.push({ id, label, text, asked: status === "asked" });
+    hints.set(anchor, group);
+  }
+
+  const gateway = workspace.realtime;
+  if (fresh && !workspace.confirmed_version && transcript?.state !== "interrupted") {
+    if (gateway) {
+      const guidance = gateway.guidance;
+      if (validGuidance(guidance) && guidance.status === "ready" &&
+          guidance.transcript_revision === gateway.transcript_revision) {
+        for (const item of guidance.items) {
+          const label = item.kind === "follow_up" ? "建议追问" : "待核实";
+          addHint(guidanceAnchor(item, segments), item.id, label, item.question, item.status);
+        }
+      }
+    } else if (advice?.current) {
+      for (const suggestion of advice.run.suggestions) {
+        const item = live?.items.find(entry => entry.id === suggestion.item_id);
+        if (suggestion.item_id && !item) continue;
+        const anchor = guidanceAnchor({ source_ids: suggestion.sources.map(source => source.id) }, segments);
+        addHint(anchor, suggestion.id, categories[suggestion.category] || "会诊建议",
+          suggestion.suggestion || suggestion.title, item?.status);
+      }
     }
   }
-  const rawGuidance = workspace.realtime?.guidance;
-  const guidance = validGuidance(rawGuidance) ? rawGuidance : null;
-  for (const item of guidance?.items ?? []) {
-    if (item.status !== "open" && item.status !== "asked") continue;
-    const anchor = guidanceAnchor(item, segments);
-    if (anchor && hintToneBySentence.get(anchor) !== "verify") hintToneBySentence.set(anchor, item.kind);
-  }
+  // A suggestion can arrive after its sentence without changing the transcript revision.
+  const hintSignature = JSON.stringify(Array.from(hints));
   const [follow, setFollow] = useState(true);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualText, setManualText] = useState("");
@@ -94,7 +115,7 @@ export function TranscriptPanel({
       el
     )
       el.scrollTop = el.scrollHeight;
-  }, [workspace.realtime?.transcript_revision, transcript?.revision, follow]);
+  }, [workspace.realtime?.transcript_revision, transcript?.revision, follow, hintSignature]);
   const highlightSet = new Set(highlightIds);
 
   return (
@@ -252,7 +273,10 @@ export function TranscriptPanel({
           >
             {transcript.segments.map((segment) => {
               const highlighted = highlightSet.has(segment.id);
-              const hintTone = hintToneBySentence.get(segment.id);
+              const group = hints.get(segment.id);
+              const hintTone = group?.length
+                ? group.some(hint => hint.label !== categories.follow_up) ? "verify" : "follow_up"
+                : null;
               return (
                 <article
                   key={segment.id}
@@ -276,6 +300,12 @@ export function TranscriptPanel({
                         <span className="badge badge-outline">识别中</span>
                       )}
                     </p>
+                    {group?.map(hint => (
+                      <div className="inline-hint" key={hint.id} data-asked={hint.asked}>
+                        <strong><Sparkles size={15} aria-hidden="true" />{hint.asked ? "已问待答" : "AI " + hint.label}</strong>
+                        <span>{hint.text}</span>
+                      </div>
+                    ))}
                   </div>
                 </article>
               );

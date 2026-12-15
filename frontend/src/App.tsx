@@ -82,7 +82,8 @@ function AppWorkspace({
     [error, setError] = useState("");
   const [dirty, setDirty] = useState(false),
     [busy, setBusy] = useState(false);
-  const [recordFilter, setRecordFilter] = useState<RecordFilter>("all"),
+  const [workbenchFilter, setWorkbenchFilter] = useState<RecordFilter>("pending"),
+    [recordFilter, setRecordFilter] = useState<RecordFilter>("all"),
     [query, setQuery] = useState(""),
     [toasts, setToasts] = useState<ToastItem[]>([]);
   const [templates, setTemplates] =
@@ -262,6 +263,25 @@ function AppWorkspace({
         setDetailLoading(false);
     }
   }
+  function returnToWorkbench() {
+    if (!canLeave()) return;
+    document.querySelectorAll("audio").forEach((audio) => audio.pause());
+    // Invalidate outstanding detail requests without ending the consultation.
+    requestId.current++;
+    selectedId.current = null;
+    try {
+      localStorage.removeItem(`zhenlu.selected.${owner}`);
+    } catch {
+      /* The in-memory selection still clears when browser storage is unavailable. */
+    }
+    setWorkspace(null);
+    setDetailError("");
+    setDetailLoading(false);
+    setDirty(false);
+    setToasts([]);
+    window.scrollTo(0, 0);
+    void refresh();
+  }
   function newSession(input: InputMode) {
     if (!canLeave()) return;
     setDirty(false);
@@ -431,6 +451,7 @@ function AppWorkspace({
                 notify={notify}
                 onWorkspaceUpdated={updated}
                 onOpenSession={open}
+                onBackToList={returnToWorkbench}
                 onDirtyChange={setDirty}
                 onBusyChange={setBusy}
                 deviceDisconnected={disconnected}
@@ -445,7 +466,8 @@ function AppWorkspace({
                     <FilePlus2 size={17} />新建问诊
                   </button>
                 </div>
-                <Records {...recordsProps} view="workbench" />
+                <Records {...recordsProps} view="workbench"
+                  filter={workbenchFilter} onFilter={setWorkbenchFilter} />
               </>
             ))}
           {page === "records" && (
