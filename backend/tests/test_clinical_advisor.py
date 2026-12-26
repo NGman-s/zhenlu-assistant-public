@@ -39,6 +39,7 @@ def provider_response(suggestions):
 
 
 def test_qwen_advisor_uses_independent_model_and_json_contract(settings):
+    settings.inference_mode = "cloud"
     settings.qwen_base_url = "https://test.example/v1"
     settings.qwen_api_key = SecretStr("test-secret")
     settings.qwen_model = "record-model"

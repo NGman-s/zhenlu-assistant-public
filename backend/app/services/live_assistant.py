@@ -18,19 +18,19 @@ from app.providers.dialogue import explicit_role
 from app.providers.qwen_client import DraftProviderError
 from app.serializers import iso_utc, segment_dict
 from app.services.advice_state import lock_session, queue_advice, recover_advisor_runs
-from app.services.session_service import get_session_or_404
+from app.services.job_state import recover_expired
 from app.services.follow_up import historical_fields, scoped_items
 
 logger = logging.getLogger(__name__)
 NOTICE = "供医生评估的辅助思路，需结合完整病史、查体及检查判断。原文引用支持病例线索，不代表诊断成立或已检索医学指南。"
 
 
-def live_speaker_roles(session: ConsultationSession, *, show_inferred: bool) -> list[dict]:
+def live_speaker_roles(session: ConsultationSession, *, show_inferred: bool, rows=None) -> list[dict]:
     transcript = session.transcript
     if not transcript or session.dialogue or session.confirmed_version:
         return []
     roles = []
-    for segment in transcript.segments:
+    for segment in (transcript.segments if rows is None else rows):
         role = explicit_role(segment.speaker, segment.text)
         if role is None:
             continue
@@ -97,9 +97,8 @@ def _published_snapshot(run: AdvisorRun) -> dict:
     return snapshot
 
 
-def advice_status(db: Session, session_id: str, *, available: bool = True, worker_enabled: bool = True) -> dict:
-    session = get_session_or_404(db, session_id)
-    state = db.get(AdvisorState, session_id)
+def advice_status(db: Session, session: ConsultationSession, *, available: bool = True, worker_enabled: bool = True) -> dict:
+    state = db.get(AdvisorState, session.id)
     latest = db.get(AdvisorRun, state.latest_run_id) if state and state.latest_run_id else None
     transcript = session.transcript
     current = bool(available and state and state.enabled and not session.confirmed_version and latest
@@ -128,7 +127,7 @@ def advice_status(db: Session, session_id: str, *, available: bool = True, worke
 
 
 def control_advisor(db: Session, session_id: str, *, enabled: bool | None = None) -> None:
-    get_session_or_404(db, session_id)
+    recover_expired(db, session_id)
     session = lock_session(db, session_id)
     state = db.get(AdvisorState, session_id)
     if enabled is None:

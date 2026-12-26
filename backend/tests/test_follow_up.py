@@ -47,8 +47,12 @@ def test_identity_lookup_and_explicit_legacy_link(client):
     assert client.post("/api/sessions", json={"patient_id": a, "patient_ref": "TEST-B"}).status_code == 409
     legacy = client.post("/api/sessions", json={"patient_name": "虚构同名", "patient_ref": "TEST-A"}).json()
     assert legacy["patient_id"] is None
-    record = confirm(client, legacy["id"])
     link = f"/api/sessions/{legacy['id']}/patient"
+    assert client.put(link, json={"patient_id": b}).json()["code"] == "patient_identity_conflict"
+    record = confirm(client, legacy["id"])
+    conflict = client.put(link, json={"patient_id": b})
+    assert conflict.status_code == 409 and conflict.json()["code"] == "patient_identity_conflict"
+    assert client.get(f"/api/sessions/{legacy['id']}").json()["patient_id"] is None
     for _ in range(2):
         assert client.put(link, json={"patient_id": a}).json()["latest_record"] == record
     assert client.put(link, json={"patient_id": b}).status_code == 409

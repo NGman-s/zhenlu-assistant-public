@@ -1,0 +1,4 @@
+-r requirements.txt
+numpy==2.2.6
+sherpa-onnx==2.0.4
+av==18.0.0

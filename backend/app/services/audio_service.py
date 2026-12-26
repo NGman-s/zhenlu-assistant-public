@@ -13,7 +13,8 @@ from app.config import Settings
 from app.constants import ALLOWED_AUDIO_EXTENSIONS, SessionStatus
 from app.errors import ApiError
 from app.models import AudioFile, ConsultationSession, new_id, utcnow
-from app.services.job_state import ensure_no_active_job
+from app.services.advice_state import lock_session
+from app.services.job_state import lock_idle_session
 from app.services.session_service import ensure_editable, get_session_or_404
 
 logger = logging.getLogger(__name__)
@@ -37,7 +38,7 @@ def _read_wav_duration_ms(path: Path) -> int | None:
         return None
 
 
-async def store_audio(
+def store_audio(
     db: Session,
     session_id: str,
     upload: UploadFile,
@@ -72,7 +73,7 @@ async def store_audio(
     digest = hashlib.sha256()
     try:
         with temp_path.open("wb") as handle:
-            while chunk := await upload.read(CHUNK_SIZE):
+            while chunk := upload.file.read(CHUNK_SIZE):
                 total_size += len(chunk)
                 if total_size > settings.max_audio_bytes:
                     raise ApiError(413, "audio_too_large", f"音频超过 {settings.max_audio_mb} MB 限制，请压缩后重试。")
@@ -83,23 +84,26 @@ async def store_audio(
         checksum = digest.hexdigest()
         if expected_sha256 and checksum != expected_sha256:
             raise ApiError(400, "audio_checksum_mismatch", "音频校验值不匹配，请检查录音文件后重新上传。")
+        duration_ms = _read_wav_duration_ms(temp_path) if suffix == ".wav" and not retry else None
         # Re-read after the transfer, so a simultaneous transcript/upload cannot be overwritten.
-        db.expire_all()
-        session = get_session_or_404(db, session_id)
-        if session.audio_file and expected_sha256 == session.audio_file.sha256:
-            resolve_audio_path(settings, session.audio_file)
-            temp_path.unlink(missing_ok=True)
+        session = lock_session(db, session_id) if retry else lock_idle_session(db, session_id)
+        audio = session.audio_file
+        if audio:
+            if not expected_sha256 or audio.sha256 != checksum or audio.size_bytes != total_size:
+                raise ApiError(409, "audio_exists", "该会话已有音频，请刷新后重试。")
+            # Restore only the original file, never change a transcript or its audio ID.
+            path = _stored_path(settings, audio)
+            if path.is_file():
+                temp_path.unlink()
+            elif (not path.exists() and path.parent == target_dir.resolve()
+                  and path.stem == audio.id and path.suffix in ALLOWED_AUDIO_EXTENSIONS):
+                temp_path.replace(path)
+            else:
+                raise ApiError(404, "audio_file_missing", "原音频路径异常，无法恢复文件。")
+            db.commit()
             return session
-        ensure_no_active_job(db, session_id)
-        db.expire_all()
-        session = get_session_or_404(db, session_id)
-        if session.audio_file:
-            if expected_sha256 and session.audio_file.sha256 == expected_sha256:
-                resolve_audio_path(settings, session.audio_file)
-                temp_path.unlink(missing_ok=True)
-                db.commit()
-                return session
-            raise ApiError(409, "audio_exists", "该会话已有音频，请刷新后重试。")
+        if retry:
+            raise ApiError(409, "audio_not_found", "原音频记录已变化，请刷新后重试。")
         ensure_editable(session)
         if session.transcript or session.draft:
             raise ApiError(409, "session_has_processing", "该会话已有处理结果，不能替换音频。")
@@ -108,7 +112,7 @@ async def store_audio(
             id=audio_id, session_id=session.id, original_filename=display_name,
             stored_relpath=(relative_dir / final_path.name).as_posix(),
             content_type=ALLOWED_AUDIO_EXTENSIONS[suffix], size_bytes=total_size, sha256=checksum,
-            duration_ms=_read_wav_duration_ms(final_path) if suffix == ".wav" else None,
+            duration_ms=duration_ms,
         )
         session.status = SessionStatus.AUDIO_READY
         session.error_message = None
@@ -121,12 +125,19 @@ async def store_audio(
         if isinstance(exc, IntegrityError):
             raise ApiError(409, "audio_exists", "该会话已有音频，请刷新后重试。") from None
         raise
-    return get_session_or_404(db, session_id)
+    return session
+
+
+def _stored_path(settings: Settings, audio: AudioFile) -> Path:
+    root = settings.upload_dir.resolve()
+    path = (root / audio.stored_relpath).resolve()
+    if not path.is_relative_to(root):
+        raise ApiError(404, "audio_file_missing", "原音频路径异常，无法读取文件。")
+    return path
 
 
 def resolve_audio_path(settings: Settings, audio: AudioFile) -> Path:
-    root = settings.upload_dir.resolve()
-    path = (root / audio.stored_relpath).resolve()
-    if not path.is_relative_to(root) or not path.is_file():
+    path = _stored_path(settings, audio)
+    if not path.is_file():
         raise ApiError(404, "audio_file_missing", "音频文件不存在，请重新上传。")
     return path

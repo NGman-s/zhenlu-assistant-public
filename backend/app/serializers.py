@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from app.constants import SESSION_STATUS_LABELS, UNMENTIONED
 from app.models import (
@@ -24,7 +24,17 @@ def iso_utc(value: datetime | None) -> str | None:
     return value.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def segment_dict(segment: TranscriptSegment) -> dict[str, Any]:
+class SnapshotSegment(NamedTuple):
+    id: str
+    seq: int
+    speaker: str
+    text: str
+    start_ms: int | None
+    end_ms: int | None
+    live_role: dict | None
+
+
+def segment_dict(segment: TranscriptSegment | SnapshotSegment) -> dict[str, Any]:
     return {
         "id": segment.id,
         "seq": segment.seq,
@@ -48,8 +58,8 @@ def audio_dict(audio: AudioFile, session_id: str) -> dict[str, Any]:
     }
 
 
-def transcript_dict(transcript: Transcript) -> dict[str, Any]:
-    segments = [segment_dict(segment) for segment in transcript.segments]
+def transcript_dict(transcript: Transcript, *, rows: list[SnapshotSegment] | None = None) -> dict[str, Any]:
+    segments = [segment_dict(segment) for segment in (transcript.segments if rows is None else rows)]
     has_timestamps = bool(segments) and all(
         item["start_ms"] is not None and item["end_ms"] is not None
         for item in segments

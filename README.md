@@ -4,33 +4,25 @@
 
 ## 快速启动
 
-需要 Python 3.11+、Node.js 20+ 和 npm 10+。以下命令均使用 PowerShell，并从项目根目录开始执行。
+在 Windows x64 上使用 Python 3.12、Node.js 20+ 和 npm 10+。从仓库根目录打开 PowerShell。后端默认用本机 **Qwen3.5-9B Q4_K_M** 生成草稿和回答问题，在 CPU 上用 sherpa-onnx 做中文转写。无需云端密钥。
 
-### 1. 配置 .env 和 API Key
+### 1. 准备本地模型
 
-首次使用时，将 `backend/.env.example` 复制一份并命名为 `backend/.env`。已有 `.env` 时直接编辑该文件。
+首次安装需要联网，准备脚本下载并核对模型、词表与 llama.cpp 运行库的 SHA-256。9B 权重约 5.68 GB。已有虚拟环境时跳过第一行。升级已有项目时先停服并[联合备份数据库和录音](backend/OPERATIONS.md)。
 
-在 `.env` 中，在下面两个配置项 `=` 后填写自己的阿里云百炼 API Key，保存文件。说明或注释放在独立行。
-
-```ini
-ZHENLU_QWEN_API_KEY=你的千问APIKey
-ZHENLU_FUN_ASR_API_KEY=你的Fun-ASR APIKey
+```powershell
+python -m venv backend/.venv
+.\backend\.venv\Scripts\python.exe -m pip install -r backend/requirements-local.txt
+.\tools\prepare_local_models.ps1
 ```
-
-千问负责生成结构化病历，Fun-ASR 负责音频转写。密钥需具有对应服务的调用权限，并与配置的接口地域、业务空间匹配。`.env` 存放本机密钥，已由 Git 忽略。
 
 ### 2. 启动后端
 
-在第一个 PowerShell 窗口执行。首次使用需要创建虚拟环境并安装依赖。
-
 ```powershell
-Set-Location backend
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
+.\tools\start_local_backend.ps1
 ```
 
-后端健康检查为 [http://127.0.0.1:8000/api/health](http://127.0.0.1:8000/api/health)，接口文档为 [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)。
+看到 `Local backend ready` 后打开[健康检查](http://127.0.0.1:8000/api/health)，确认 `local_model_ready=true` 且 `service_status=ok`。可在[接口文档](http://127.0.0.1:8000/docs)查看后端功能。终端按 `Ctrl+C` 一起停止后端和模型。更换显卡、使用 4B 对照版、手动管理服务与切换云端的步骤见[本地模型说明](backend/LOCAL_MODEL.md)。
 
 ### 3. 启动前端
 
@@ -44,7 +36,7 @@ npm run dev
 
 浏览器打开 [http://localhost:5173](http://localhost:5173)。前端将 `/api` 请求代理至后端的 `8000` 端口，使用期间保持两个终端运行。在各自终端按 `Ctrl+C` 可停止服务。
 
-后续启动时，分别在 `backend` 和 `frontend` 目录执行上述最后一条启动命令即可。修改 `.env` 后需重启后端。
+后续启动直接执行第 2 步和第 3 步的 `npm run dev`。修改 `.env` 后需重启后端。
 
 ## 医生端页面
 
@@ -52,7 +44,9 @@ npm run dev
 
 首页可直接选择实时转写、文字录入或上传录音。外部识别端按会话 ID 推送最终句子，网页通过 SSE 同步，断线后回退到快照轮询。部署另有分段设备网关时，可启用 VITE_DEVICE_GATEWAY 并按[分段采集契约](docs/realtime-api.md)接入。
 
-仓库只包含 React 正式前端源码，不含测试账号、模拟登录、示例录音或离线 HTML 演示包。默认继续使用当前的**单机单用户模式**，不需要虚构账号登录。登录页和真实 Cookie 认证的适配接口已经预留；后端尚未提供账号认证服务，接通后设置 `VITE_AUTH_MODE=server` 才启用登录校验。该配置不能替代服务端的用户 / 机构权限控制。
+默认使用**单机单用户模式**，无需登录，所有访问者都能读取本机资料和管理信息。此模式仅适用于受信任的单人本机环境。多人使用前，请按[医生账号与操作审计](backend/AUTH.md)停机备份、创建医生账号，并同步启用后端 `ZHENLU_AUTH_MODE=server` 和前端 `VITE_AUTH_MODE=server`。账号模式下病历按医生隔离，管理员可看全局运行统计和审计。没有默认账号，未分配的旧数据需要明确认领。
+
+后端另提供[质检与修改记录](backend/QUALITY.md)、[监控、评测与备份](backend/OPERATIONS.md)接口。可通过 `/docs` 调用，页面入口取决于所安装的前端版本。
 
 启动、页面路由、后端字段映射、模板存储和认证契约详见 [frontend/README.md](frontend/README.md)，配置示例见 [frontend/.env.example](frontend/.env.example)。
 
@@ -60,7 +54,7 @@ npm run dev
 
 - 创建和管理会话，刷新后恢复已保存的内容。
 - 后端支持按患者档案创建复诊会话，读取上次确认病历、五字段对照与跨次随访事项。实时助手可分开引用本次原文和历史字段，医生处理事项后可从实时快照恢复状态。见[模块方案](docs/实时会诊助手模块方案.md)和[前端接口契约](docs/api.md#follow-up-api)。
-- 手动录入问诊文字，或上传录音并调用 Fun-ASR 获得逐句转写。
+- 手动录入问诊文字，或上传录音后由本地中文模型分段转写。
 - 支持 ESP32 设备直接采音：端侧 VAD 切分、串口连续回传、静音裁剪后整场一次上传，
   避免逐句上传丢失上下文。见[设备音频说明](docs/device-audio.md)与[硬件接线](docs/hardware.md)。
 - 使用千问生成主诉、现病史、既往史、用药史、过敏史，附原文句子来源。
@@ -68,10 +62,10 @@ npm run dev
 - 编辑保存、revision 并发校验、重新生成建议、逐字段核对、确认只读快照、整段及逐字段复制、TXT 导出。
 - 前端机构模板管理：字段标题、映射、顺序、启用、空值与换行；模板暂存当前浏览器。
 - 后端提供对话角色整理、带来源和版本的会话问答、持久化任务、幂等请求、中断恢复和调用用量记录。
-- 实时临床助手默认使用 `qwen3.7-plus`：根据已确定的转录句子提供补问、核对、诊断、检查及治疗思路，保存原文引用、缺失信息和分析版本；建议与病历独立存储。
+- 本地模式默认关闭自动会诊建议。启用后，助手根据已确定的转录句子提供补问、核对、诊断、检查及治疗思路，保存原文引用、缺失信息和分析版本；建议与病历独立存储。
 - Windows 连接程序支持 USB 检测及 ESP32-S3 签名验证，控制本地服务启停。
 
-运行服务使用云端提供方。启动前需配置百炼密钥及接口地址，音频和问诊文字会发送至相应服务，调用按供应商规则计费。项目目前用于本机单用户开发验证，测试资料需具有相应处理授权。
+本地模式不回退到云端。模型中断时仍可保存文字、审核已有草稿和运行规则质检。显式启用云端后，服务商会收到相应问诊内容或音频，可能产生费用。仅使用已获授权的资料，药名、剂量、过敏史和说话人需经医生复核。
 
 ## 技术栈与目录
 
@@ -80,7 +74,7 @@ npm run dev
 - 音频保存在本机文件目录，数据库保存元数据、转写、草稿、来源和确认版本。
 
 ```text
-backend/app/providers/   Fun-ASR、千问及显式角色规则
+backend/app/providers/   本地中文转写、千问、可选云端服务及角色规则
 backend/app/routers/     会话、音频、病历、角色、问答和任务接口
 backend/app/services/    工作流、版本保护、调度和导出
 backend/tests/          自动化测试，独立替身及测试素材
@@ -91,7 +85,7 @@ desktop/recorder.py     设备录音代理：串口收流 → 整场 WAV → 上
 firmware/device-key/    ESP32-S3 身份验证固件
 firmware/device-audio/  ESP32-S3 采音与串口回传固件
 docs/                   接口、模型接入、设备音频与硬件接线说明
-tools/                  会话指标汇总脚本
+tools/                  模型准备与启动、合成评测、性能基准
 ```
 
 ## 配置说明
@@ -100,7 +94,7 @@ tools/                  会话指标汇总脚本
 
 会诊过程中，外部采集端可持续提交已转写的句子。启用实时助手、后台任务和千问角色整理后，后台独立于临床建议，按原文顺序分批判断发言人。工作台在原句旁显示「医生」或「患者」。家属代述或归属不明的发言显示「待确认」。已有未确认的问诊若有漏句，可点击「补全说话角色」。原始转录保留采集端提供的说话人编号。
 
-默认 Fun-ASR 实时转写没有声学说话人分离能力。单个麦克风的现场多人分离需要采集端接入支持实时分离的识别服务，再将编号随句子提交。已有的单声道短录音（最多 5 分钟）可使用 `qwen-audio-asr`，整段转写完成后返回匿名说话人编号。[配置与接口](docs/api.md#34-语音转写)
+本地 Zipformer 与云端 Fun-ASR 均不做声学说话人分离。单个麦克风的现场多人分离需要采集端接入支持实时分离的识别服务，再将编号随句子提交。已有的单声道短录音（最多 5 分钟）在云端模式下可使用 `qwen-audio-asr`，整段转写完成后返回匿名说话人编号。[配置与接口](docs/api.md#34-语音转写)
 
 完整参数见 `backend/.env.example` 和 [千问配置说明](docs/qwen.md)。
 
@@ -131,15 +125,19 @@ tools/                  会话指标汇总脚本
 .\.venv\Scripts\python.exe -m app.maintenance backup --output .\data\backups\manual.sqlite3
 ```
 
-备份目标需使用新文件名，音频目录单独备份。SQLite 升级前自动创建一致性备份。
+`backup` 与 SQLite 升级前的自动快照仅包含数据库。正式备份请按[联合备份与恢复演练](backend/OPERATIONS.md)使用 `backup-bundle`、`verify-bundle` 和 `restore-bundle`，一起核验病历和录音。恢复需使用新目录，恢复后需重新登录。
 
 ## 验证
+
+后端功能与性能对比见[交付记录](backend/DELIVERY.md)。
 
 ```powershell
 Set-Location backend
 .\.venv\Scripts\python.exe -m pytest -q
 Set-Location ..
 .\backend\.venv\Scripts\python.exe -m pytest -q desktop/tests
+.\backend\.venv\Scripts\python.exe tools/benchmark_backend.py --check --json .tmp/reports/benchmark.json
+.\backend\.venv\Scripts\python.exe tools/eval_report.py --sample --md .tmp/reports/sample.md
 Set-Location frontend
 npm run build
 ```
@@ -149,16 +147,16 @@ npm run build
 ## 当前范围
 
 - 页面已接入患者档案、复诊对照、会诊事项、会话问答和实时建议。配置的后台任务及医生对草稿的修改继续由后端保存。
-- Fun-ASR 使用实时 WebSocket 协议传输已上传音频，每个最终句子立即保存并触发助手调度。WAV 输入要求单声道 16-bit PCM，格式与超时参数需结合录音长度配置；当前仍是上传录音后转写，ESP32 麦克风边录边传尚待联调。
+- 本地上传录音在识别完成后保存分段。流式识别需接入采集端，网页可接收外部已确认的文字。云端 Fun-ASR 可逐句保存最终结果。
 - 每会话保存一段音频，支持 SHA-256 校验和同文件重传去重。
-- ESP32-S3 当前固件提供设备身份验证，采音及上传属于后续硬件联调工作。
-- 登录界面和认证适配契约已预留，账号认证服务、多用户权限、审计、数据生命周期和生产部署仍属于后续交付内容。前端模式开关不构成安全边界。
+- ESP32-S3 设备验证与录音代理见设备说明。本次本地推理复测使用合成 WAV，未验证实体设备。
+- 账号模式按医生隔离病历，机构名仅供展示。审计记录关键访问和写操作。部署前还需落实 HTTPS、主机权限、日志与备份访问控制、数据保留和归档策略。
 
 接口说明见 [docs/api.md](docs/api.md)，设备使用见 [desktop/README.md](desktop/README.md)。
 
 ## 实时助手配置与验证
 
-已有 `.env` 的项目按需补充以下配置后重启后端。助手复用 `ZHENLU_QWEN_BASE_URL` / `ZHENLU_QWEN_API_KEY`，`ZHENLU_ASSISTANT_MODEL` 可独立于病历模型配置。
+本地自动建议仅在明确设置 `ZHENLU_LOCAL_LIVE_ASSISTANT_ENABLED=true` 后启用，共用本地文本模型，与草稿和问答竞争单个推理槽位。以下为云端模式可选设置，云端需先按[配置说明](docs/qwen.md)启动。
 
 ```ini
 ZHENLU_ASSISTANT_MODEL=qwen3.7-plus
@@ -169,9 +167,9 @@ ZHENLU_LIVE_ASSISTANT_MIN_INTERVAL_SECONDS=10
 ZHENLU_LIVE_ASSISTANT_MAX_RUNS_PER_SESSION=60
 ```
 
-每批最终转录进入持久化队列；默认合并 2 秒内的内容，每会话两次分析启动至少间隔 10 秒，上限 60 轮（失败及取消也计入，每轮网络请求至多重试一次）。这些是调度参数，实际建议延迟还取决于模型返回时间和排队。不同会话由单独的助手后台线程依次处理，音频转写和助手调用可同时进行。
+启用实时助手和后台任务后，每批最终转录进入持久化队列；默认合并 2 秒内的内容，每会话两次分析启动至少间隔 10 秒，上限 60 轮（失败及取消也计入，每轮网络请求至多重试一次）。这些是调度参数，实际建议延迟还取决于模型返回时间和排队。不同会话由单独的助手后台线程依次处理，音频转写和助手调用可同时进行。
 
-通过 `/docs` 创建会话，调用 `/transcript/stream`、`/transcript/stream/segments` 写入最终句子，即可在无 ESP32 的情况下验证。读取 `/assistant/advice`，或订阅 `/live/events` 查看变化；结束时调用 `/transcript/stream/complete`，再生成病历。完整请求和 PowerShell 示例见 [接口说明第 7 节](docs/api.md#7-增量转录与实时临床助手v03)。已有上传音频也会在转写过程中自动触发助手。
+通过 `/docs` 创建会话，调用 `/transcript/stream`、`/transcript/stream/segments` 写入最终句子，即可在无 ESP32 的情况下验证。读取 `/assistant/advice`，或订阅 `/live/events` 查看变化；结束时调用 `/transcript/stream/complete`，再生成病历。完整请求和 PowerShell 示例见 [接口说明第 7 节](docs/api.md#7-增量转录与实时临床助手v03)。已启用的助手也会在上传录音转写结果入库后调度。
 
 `current` 仅表示匹配当前转录版本的结果；`previous` 是已过期或当前不可用的结果，界面需标出来源版本，不应展示为最新结论。连续说话可能使模型暂时跟不上转录，新内容会合并到下一轮分析。助手失败不影响转录和已有病历；建议不会自动写进病历。引用校验能阻止不存在的来源 ID，但不能保证临床推理正确；当前未接医学指南检索，诊断、检查及治疗思路均供医生审核。
 

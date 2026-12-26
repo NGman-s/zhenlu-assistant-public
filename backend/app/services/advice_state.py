@@ -7,13 +7,13 @@ from app.errors import ApiError
 from app.models import AdvisorRun, AdvisorState, ConsultationSession, utcnow
 
 
-def lock_session(db: Session, session_id: str) -> ConsultationSession:
+def lock_session(db: Session, session_id: str, *, options=()) -> ConsultationSession:
     """Lock and reload without running recovery (which may commit and release the lock)."""
     db.execute(update(ConsultationSession).where(ConsultationSession.id == session_id).values(
         updated_at=ConsultationSession.updated_at,
     ).execution_options(synchronize_session=False))
     db.expire_all()
-    session = db.get(ConsultationSession, session_id)
+    session = db.get(ConsultationSession, session_id, options=options)
     if session is None:
         raise ApiError(404, "session_not_found", "会话不存在，请刷新会话列表后重试。")
     return session

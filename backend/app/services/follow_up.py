@@ -22,7 +22,7 @@ def prior_records(session: ConsultationSession):
     # Use a visit-start cutoff so a later confirmation cannot rewrite an earlier visit's context.
     return (select(ConfirmedRecord, ConsultationSession.created_at)
             .join(ConsultationSession, ConsultationSession.id == ConfirmedRecord.session_id)
-            .where(ConsultationSession.patient_id == session.patient_id,
+            .where(ConsultationSession.owner_id == session.owner_id, ConsultationSession.patient_id == session.patient_id,
                    ConsultationSession.id != session.id, ConfirmedRecord.confirmed_at <= session.created_at))
 
 
@@ -91,7 +91,7 @@ def prior_visit_for_review(db: Session, session: ConsultationSession, previous: 
         return None
     query = (select(RecordDraft, ConsultationSession.created_at)
              .join(ConsultationSession, ConsultationSession.id == RecordDraft.session_id)
-             .where(ConsultationSession.patient_id == session.patient_id,
+             .where(ConsultationSession.owner_id == session.owner_id, ConsultationSession.patient_id == session.patient_id,
                     ConsultationSession.created_at < session.created_at))
     if previous:
         previous_start = (select(ConsultationSession.created_at)

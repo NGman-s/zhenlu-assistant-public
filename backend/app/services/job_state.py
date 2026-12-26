@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.constants import SessionStatus
 from app.errors import ApiError
 from app.models import ConsultationSession, ProcessingJob, utcnow
+from app.services.advice_state import lock_session
 
 
 def finish_job(db: Session, job_id: str | None, result: dict, metrics: dict | None = None) -> None:
@@ -39,7 +40,7 @@ def fail_job(db: Session, job_id: str, error: ApiError, metrics: dict | None = N
         error_code=error.code, error_message=error.message, error_status=error.status_code,
         metrics=metrics or {},
     ).execution_options(synchronize_session=False))
-    if changed.rowcount == 1 and job.operation != "ask":
+    if changed.rowcount == 1 and job.operation not in ("ask", "quality"):
         _restore_session(db, job.session_id, error.message)
     db.commit()
     recover_expired(db, job.session_id)
@@ -58,13 +59,13 @@ def _restore_session(db: Session, session_id: str, message: str) -> None:
 
 def recover_expired(db: Session, session_id: str | None = None) -> int:
     now = utcnow()
-    query = select(ProcessingJob).where(
+    query = select(ProcessingJob.id, ProcessingJob.session_id, ProcessingJob.operation).where(
         ProcessingJob.active_session_id.is_not(None), ProcessingJob.lease_expires_at <= now,
         ProcessingJob.status.in_(["queued", "running"]),
     )
     if session_id:
-        query = query.where(ProcessingJob.session_id == session_id)
-    jobs = list(db.scalars(query))
+        query = query.where(ProcessingJob.active_session_id == session_id)
+    jobs = db.execute(query).all()
     recovered = 0
     for job in jobs:
         message = "上次处理已中断或超时，原始资料和已有病历已保留，请重新提交任务。"
@@ -77,7 +78,7 @@ def recover_expired(db: Session, session_id: str | None = None) -> int:
         ).execution_options(synchronize_session=False))
         if changed.rowcount == 1:
             recovered += 1
-            if job.operation != "ask":
+            if job.operation not in ("ask", "quality"):
                 _restore_session(db, job.session_id, message)
     if jobs:
         db.commit()
@@ -100,11 +101,10 @@ def recover_legacy_states(db: Session) -> None:
     db.commit()
 
 
-def ensure_no_active_job(db: Session, session_id: str) -> None:
+def lock_idle_session(db: Session, session_id: str) -> ConsultationSession:
+    """Run recovery before taking the lock, as recovery can commit the transaction."""
     recover_expired(db, session_id)
-    # Acquire the session write lock before checking the slot. Submitters lock it too.
-    db.execute(update(ConsultationSession).where(ConsultationSession.id == session_id).values(
-        updated_at=ConsultationSession.updated_at,
-    ).execution_options(synchronize_session=False))
+    session = lock_session(db, session_id)
     if db.scalar(select(ProcessingJob.id).where(ProcessingJob.active_session_id == session_id)):
         raise ApiError(409, "operation_in_progress", "该会话已有处理任务，请等待完成或查看任务状态。")
+    return session

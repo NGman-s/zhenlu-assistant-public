@@ -3,22 +3,24 @@ from __future__ import annotations
 import hashlib
 import json
 
-from sqlalchemy import select, update
-from sqlalchemy.orm import Session
+from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session, joinedload, raiseload
 
 from app.constants import SessionStatus
 from app.errors import ApiError
-from app.models import ProcessingJob, Transcript, TranscriptBatch, TranscriptSegment, new_id, utcnow
+from app.models import (
+    AudioFile, ConsultationSession, ProcessingJob, RecordDraft, Transcript, TranscriptBatch,
+    TranscriptSegment, new_id, utcnow,
+)
 from app.schemas import TranscriptAppend
 from app.services.advice_state import lock_session, queue_advice
-from app.services.job_state import ensure_no_active_job
-from app.services.session_service import ensure_editable, get_session_or_404
+from app.services.job_state import lock_idle_session
+from app.services.session_service import ensure_editable
+from app.telemetry import record_sentence
 
 
 def open_stream(db: Session, session_id: str) -> Transcript:
-    ensure_no_active_job(db, session_id)
-    db.expire_all()
-    session = get_session_or_404(db, session_id)
+    session = lock_idle_session(db, session_id)
     ensure_editable(session)
     if session.transcript:
         if session.transcript.provider == "live-input" and session.transcript.state == "streaming":
@@ -34,47 +36,50 @@ def open_stream(db: Session, session_id: str) -> Transcript:
     return session.transcript
 
 
-def _persist_batch(db: Session, transcript: Transcript, request_id: str, payload: dict, segments: list[dict]) -> bool:
-    digest = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-    existing = db.scalar(select(TranscriptBatch).where(
-        TranscriptBatch.transcript_id == transcript.id, TranscriptBatch.request_id == request_id,
-    ))
-    if existing:
-        if existing.payload_hash != digest:
-            raise ApiError(409, "idempotency_conflict", "该转录批次编号已用于不同内容。")
-        return False
+def _batch_hash(payload: dict) -> str:
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def _record_batch(db: Session, transcript: Transcript, request_id: str, digest: str,
+                  *, total_segments: int, total_chars: int) -> None:
     if transcript.state != "streaming":
         raise ApiError(409, "transcript_closed", "转录已结束，不能继续追加。")
-    if len(transcript.segments) + len(segments) > 2000 or sum(len(s.text) for s in transcript.segments) + sum(len(s["text"]) for s in segments) > 100000:
+    if total_segments > 2000 or total_chars > 100000:
         raise ApiError(413, "transcript_too_large", "当前转录超过 2000 句或 100000 字符限制，已保存内容保留。")
-    seen = {s.seq for s in transcript.segments}
-    for item in segments:
-        if item["seq"] in seen:
-            raise ApiError(409, "segment_sequence_conflict", "句子序号已存在，请使用原批次重试或检查顺序。")
-        seen.add(item["seq"])
-        transcript.segments.append(TranscriptSegment(id=new_id(), **item))
     transcript.revision += 1
     db.add(TranscriptBatch(transcript_id=transcript.id, request_id=request_id, payload_hash=digest, revision=transcript.revision))
     queue_advice(db, transcript.session_id, transcript.revision)
-    return True
 
 
 def append_stream(db: Session, session_id: str, payload: TranscriptAppend) -> Transcript:
+    received = utcnow()
     session = lock_session(db, session_id)
     transcript = session.transcript
     if transcript is None or transcript.provider != "live-input":
         raise ApiError(409, "live_transcript_required", "请先创建外部实时转录会话。")
     data = payload.model_dump()
+    digest = _batch_hash(data)
     # Replayed batches remain idempotent after stream completion.
-    existing = db.scalar(select(TranscriptBatch).where(TranscriptBatch.transcript_id == transcript.id, TranscriptBatch.request_id == payload.request_id))
-    if not existing:
-        ensure_editable(session)
-        if transcript.revision != payload.expected_revision:
-            raise ApiError(409, "transcript_revision_conflict", "转录版本已变化，请读取最新版本后提交。")
-        next_seq = max((s.seq for s in transcript.segments), default=-1) + 1
-        if [s.seq for s in payload.segments] != list(range(next_seq, next_seq + len(payload.segments))):
-            raise ApiError(409, "segment_sequence_conflict", "新增句子序号必须连续且按顺序递增。")
-    _persist_batch(db, transcript, payload.request_id, data, [s.model_dump() for s in payload.segments])
+    existing = db.scalar(select(TranscriptBatch.payload_hash).where(
+        TranscriptBatch.transcript_id == transcript.id, TranscriptBatch.request_id == payload.request_id,
+    ))
+    if existing is not None:
+        if existing != digest:
+            raise ApiError(409, "idempotency_conflict", "该转录批次编号已用于不同内容。")
+        return transcript
+    ensure_editable(session)
+    if transcript.revision != payload.expected_revision:
+        raise ApiError(409, "transcript_revision_conflict", "转录版本已变化，请读取最新版本后提交。")
+    next_seq = transcript.segments[-1].seq + 1 if transcript.segments else 0
+    if any(s.seq != next_seq + i for i, s in enumerate(payload.segments)):
+        raise ApiError(409, "segment_sequence_conflict", "新增句子序号必须连续且按顺序递增。")
+    _record_batch(db, transcript, payload.request_id, digest,
+                  total_segments=len(transcript.segments) + len(payload.segments),
+                  total_chars=sum(len(s.text) for s in transcript.segments) + sum(len(s.text) for s in payload.segments))
+    for item, source in zip(data["segments"], payload.segments, strict=True):
+        segment = TranscriptSegment(id=new_id(), **item)
+        transcript.segments.append(segment)
+        record_sentence(db, transcript, segment.id, received, source.speech_ended_at)
     session.updated_at = utcnow()
     db.commit()
     return transcript
@@ -102,6 +107,7 @@ def complete_stream(db: Session, session_id: str, expected_revision: int) -> Tra
 
 def store_asr_sentence(factory, session_id: str, job_id: str | None, provider, seq: int, segment) -> None:
     """Called in the receiver thread, always with its own DB connection/transaction."""
+    received = utcnow()
     with factory() as db:
         if job_id:
             fenced = db.execute(update(ProcessingJob).where(
@@ -111,7 +117,13 @@ def store_asr_sentence(factory, session_id: str, job_id: str | None, provider, s
             ).values(lease_expires_at=ProcessingJob.lease_expires_at))
             if fenced.rowcount != 1:
                 raise ApiError(409, "job_expired", "转写任务已失效，新增句子未保存。")
-        session = lock_session(db, session_id)
+        # Each callback has a fresh session. Do not materialize every earlier sentence.
+        session = lock_session(db, session_id, options=(
+            raiseload("*"),
+            joinedload(ConsultationSession.audio_file).load_only(AudioFile.id),
+            joinedload(ConsultationSession.draft).load_only(RecordDraft.status),
+            joinedload(ConsultationSession.transcript),
+        ))
         ensure_editable(session)
         if session.transcript is None:
             session.transcript = Transcript(id=new_id(), session_id=session_id,
@@ -126,13 +138,21 @@ def store_asr_sentence(factory, session_id: str, job_id: str | None, provider, s
         if type(start) is not int or type(end) is not int or start < 0 or end <= start:
             start, end = None, None
         item = {"seq": seq, "text": segment.text.strip(), "speaker": segment.speaker.strip() or "未知", "start_ms": start, "end_ms": end}
-        existing = next((s for s in transcript.segments if s.seq == seq), None)
+        existing = db.scalar(select(TranscriptSegment).where(
+            TranscriptSegment.transcript_id == transcript.id, TranscriptSegment.seq == seq,
+        ))
         if existing:
             # Retrying the same recording preserves all source IDs. Never replace evidence.
             saved = {key: getattr(existing, key) for key in item}
             if saved != item:
                 raise ApiError(409, "asr_retry_conflict", "重试识别与已保存句子不一致，原文保留，请核对录音或新建会话。")
             return
-        _persist_batch(db, transcript, f"{job_id or 'asr'}:{seq}", item, [item])
+        count, chars = db.execute(select(func.count(), func.sum(func.length(TranscriptSegment.text)))
+                                  .where(TranscriptSegment.transcript_id == transcript.id)).one()
+        _record_batch(db, transcript, f"{job_id or 'asr'}:{seq}", _batch_hash(item),
+                      total_segments=count + 1, total_chars=(chars or 0) + len(item["text"]))
+        segment_id = new_id()
+        db.add(TranscriptSegment(id=segment_id, transcript_id=transcript.id, **item))
+        record_sentence(db, transcript, segment_id, received)
         session.updated_at = utcnow()
         db.commit()

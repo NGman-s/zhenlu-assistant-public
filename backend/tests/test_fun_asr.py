@@ -137,6 +137,7 @@ def provider_for(connection: FakeConnection, **overrides: Any) -> FunAsrProvider
 def test_registry_selects_fun_asr() -> None:
     settings = Settings(
         _env_file=None,
+        inference_mode="cloud",
         asr_provider="fun-asr",
         fun_asr_base_url="wss://example.test",
         fun_asr_model=MODEL,

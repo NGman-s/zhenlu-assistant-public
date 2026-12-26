@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -18,9 +18,20 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "诊录助手 API"
+    auth_mode: Literal["none", "server"] = "none"
+    auth_session_minutes: int = Field(default=480, ge=1, le=1440)
+    auth_secure_cookie: bool = False
     database_url: str = f"sqlite:///{(PROJECT_ROOT / 'backend' / 'data' / 'zhenlu.db').as_posix()}"
     upload_dir: Path = PROJECT_ROOT / "backend" / "data" / "uploads"
     max_audio_mb: int = 50
+    inference_mode: Literal["local", "cloud"] = "local"
+    local_model: str = Field(default="zhenlu-35-9b", pattern=r"^[a-zA-Z0-9_.:-]{1,160}$")
+    local_model_url: str = "http://127.0.0.1:18081/v1"
+    local_model_key: SecretStr = SecretStr("")
+    local_timeout_seconds: float = Field(default=90, ge=1, le=600)
+    local_live_assistant_enabled: bool = False
+    local_asr_dir: Path = PROJECT_ROOT / ".tmp" / "local-model-qa" / "asr" / "offline"
+    local_stream_asr_dir: Path = PROJECT_ROOT / ".tmp" / "local-model-qa" / "asr" / "streaming"
     asr_provider: Literal["fun-asr", "qwen-audio-asr"] = "fun-asr"
     draft_provider: Literal["qwen"] = "qwen"
     fun_asr_base_url: str = "wss://dashscope.aliyuncs.com/api-ws/v1/inference"
@@ -55,6 +66,18 @@ class Settings(BaseSettings):
     timezone_offset_hours: int = 8
     # 仅由本地连接程序设置；普通开发模式不启用设备流程。
     device_state_file: Path | None = None
+
+    @model_validator(mode="after")
+    def isolate_local_inference(self) -> Settings:
+        if self.inference_mode == "local":
+            # Ignore any saved cloud credentials and pricing. Lease calculations
+            # elsewhere use the effective text timeout, including queue time.
+            self.qwen_api_key = self.fun_asr_api_key = SecretStr("")
+            self.qwen_timeout_seconds = self.qwen_attempt_timeout_seconds = self.local_timeout_seconds
+            self.qwen_max_retries = 0
+            self.qwen_input_price_per_million = self.qwen_output_price_per_million = None
+            self.live_assistant_enabled = self.local_live_assistant_enabled
+        return self
 
     @property
     def fun_asr_language_hint_list(self) -> list[str]:

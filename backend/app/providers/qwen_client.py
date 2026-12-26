@@ -62,8 +62,16 @@ class QwenJsonClient:
         self, base_url: str, model: str, api_key: str, timeout: float = 120.0,
         *, transport=None, attempt_timeout: float = 20, max_retries: int = 1,
         max_tokens: int = 2000, input_price: float | None = None, output_price: float | None = None,
+        local_only: bool = False,
     ) -> None:
         base = base_url.strip().rstrip("/")
+        if local_only:
+            match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/v1", base)
+            if not match or int(match.group(1)) > 65535:
+                raise ValueError("本地推理仅支持 http://127.0.0.1:端口/v1。")
+            if not api_key.strip() or not api_key.isascii() or not api_key.isprintable():
+                raise ValueError("本地推理需要独立的 ZHENLU_LOCAL_MODEL_KEY。")
+        self.local_only = local_only
         parsed = urlsplit(base)
         local = parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost", "::1"}
         if (not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment
@@ -83,12 +91,32 @@ class QwenJsonClient:
 
     @classmethod
     def from_settings(cls, settings: Settings) -> QwenJsonClient:
+        if settings.inference_mode == "local":
+            return cls(
+                settings.local_model_url, settings.local_model, settings.local_model_key.get_secret_value(),
+                settings.local_timeout_seconds, attempt_timeout=settings.local_timeout_seconds,
+                max_retries=0, max_tokens=settings.qwen_max_tokens, local_only=True,
+            )
         return cls(
             settings.qwen_base_url, settings.qwen_model, settings.qwen_api_key.get_secret_value(),
             settings.qwen_timeout_seconds, attempt_timeout=settings.qwen_attempt_timeout_seconds,
             max_retries=settings.qwen_max_retries, max_tokens=settings.qwen_max_tokens,
             input_price=settings.qwen_input_price_per_million, output_price=settings.qwen_output_price_per_million,
         )
+
+    def local_ready(self) -> bool:
+        """Probe only the loopback model list, never send consultation data."""
+        if not self.local_only:
+            return False
+        try:
+            with httpx.Client(trust_env=False, timeout=1, follow_redirects=False) as client:
+                response = client.get(self.url.removesuffix("/chat/completions") + "/models",
+                                      headers={"Authorization": f"Bearer {self.api_key}"})
+                return response.status_code == 200 and any(
+                    item["id"] == self.model for item in response.json()["data"]
+                )
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            return False
 
     def complete(self, system: str, data: dict, response_format: dict, *, prompt_version: str, schema_version: str) -> tuple[object, dict]:
         # Sync providers run in FastAPI/worker threads, leaving the ASGI loop free.
@@ -101,6 +129,8 @@ class QwenJsonClient:
             "attempts": [], "enable_thinking": False, "temperature": 0, "max_tokens": self.max_tokens,
             "estimated_cost_cny": None, "cost_status": "unknown",
         }
+        if self.local_only:
+            metrics.update(inference_mode="local", cost_status="not_billed", estimated_cost_cny=0)
         payload = {
             "model": self.model, "messages": [
                 {"role": "system", "content": system},
@@ -108,11 +138,17 @@ class QwenJsonClient:
             ], "response_format": response_format, "stream": False,
             "enable_thinking": False, "temperature": 0, "max_tokens": self.max_tokens,
         }
+        if self.local_only:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
         try:
             async with asyncio.timeout(self.timeout):
-                async with httpx.AsyncClient(transport=self.transport, follow_redirects=False, timeout=httpx.Timeout(self.attempt_timeout, connect=min(5.0, self.attempt_timeout))) as client:
+                async with httpx.AsyncClient(transport=self.transport, follow_redirects=False,
+                                             trust_env=not self.local_only,
+                                             timeout=httpx.Timeout(self.attempt_timeout, connect=min(5.0, self.attempt_timeout))) as client:
                     for attempt in range(self.max_retries + 1):
                         item = {"number": attempt + 1, "usage": {}, "cost_status": "unknown"}
+                        if self.local_only:
+                            item.update(cost_status="not_billed", estimated_cost_cny=0)
                         metrics["attempts"].append(item)
                         attempt_started = time.monotonic()
                         delay = 0.25
@@ -127,13 +163,19 @@ class QwenJsonClient:
                                         content.extend(chunk)
                                         if len(content) > 1_000_000:
                                             raise DraftProviderError("draft_invalid_response", "模型返回内容过大，请重试。")
-                                    self._check_status(response.status_code, content)
+                            if self.local_only and response.status_code in (400, 413) and (
+                                response.status_code == 413 or b"exceed_context_size" in content
+                            ):
+                                raise DraftProviderError("draft_context_exceeded", "本次内容超过本地模型上下文，请分段整理后重试。")
+                            self._check_status(response.status_code, content)
                             body = json.loads(content)
                             if not isinstance(body, dict):
                                 raise ValueError("body")
                             item["request_id"] = _safe_id(body.get("id")) or item["request_id"]
                             item["usage"] = _usage(body)
                             actual_model = _safe_id(body.get("model"))
+                            if self.local_only and actual_model != self.model:
+                                raise DraftProviderError("provider_changed", "本机返回的模型与配置不符，请核对启动参数。")
                             if actual_model:
                                 metrics["actual_model"] = actual_model
                             metrics["usage"] = item["usage"]
@@ -151,7 +193,8 @@ class QwenJsonClient:
                         except (httpx.TimeoutException, TimeoutError):
                             error = DraftProviderError("draft_timeout", "模型请求超时，请稍后重试。")
                         except httpx.HTTPError:
-                            error = DraftProviderError("draft_connection_failed", "无法连接模型服务，请检查网络和接口地址。")
+                            message = "无法连接本地模型，请检查推理服务是否运行。" if self.local_only else "无法连接模型服务，请检查网络和接口地址。"
+                            error = DraftProviderError("draft_connection_failed", message)
                         except (ValueError, TypeError, KeyError, IndexError, AttributeError):
                             error = DraftProviderError("draft_invalid_response", "模型返回格式或来源无效，请重试。")
                         except DraftProviderError as exc:

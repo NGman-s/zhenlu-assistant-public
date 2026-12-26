@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 
 from fastapi import FastAPI, Request
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -42,7 +41,11 @@ def setup_exception_handlers(app: FastAPI) -> None:
             content={
                 "code": "validation_error",
                 "message": "请求参数不合法，请检查后重试。",
-                "details": jsonable_encoder(exc.errors()),
+                # Invalid input can contain medical text or non-UTF-8 file bytes.
+                "details": [
+                    {key: error[key] for key in ("loc", "type", "msg")}
+                    for error in exc.errors()
+                ],
             },
         )
 

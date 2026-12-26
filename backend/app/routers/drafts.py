@@ -26,7 +26,7 @@ def generate(
 
 @router.get("/{session_id}/draft", response_model=DraftOut)
 def get_draft(session_id: str, db: Session = Depends(get_db)) -> dict:
-    session = get_session_or_404(db, session_id)
+    session = get_session_or_404(db, session_id, snapshot=True)
     if session.draft is None:
         raise ApiError(404, "draft_not_found", "该会话尚未生成病历草稿。")
     return draft_dict(session.draft, session.transcript)

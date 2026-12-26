@@ -12,7 +12,7 @@ from app.models import AssistantTurn
 from app.schemas import QuestionInput
 from app.services.assistant_service import turn_dict
 from app.services.jobs import execute_inline
-from app.services.session_service import get_session_or_404
+from app.services.session_service import require_session
 
 router = APIRouter(prefix="/sessions", tags=["会话助手"])
 IdempotencyKey = Annotated[str | None, Header(max_length=100, min_length=1, pattern=r"^[A-Za-z0-9_.:-]+$")]
@@ -27,14 +27,14 @@ def ask(session_id: str, payload: QuestionInput, request: Request, idempotency_k
 
 @router.get("/{session_id}/assistant/questions")
 def history(session_id: str, limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0), db: Session = Depends(get_db)) -> dict:
-    get_session_or_404(db, session_id)
+    require_session(db, session_id)
     turns = db.scalars(select(AssistantTurn).where(AssistantTurn.session_id == session_id).order_by(AssistantTurn.created_at.desc(), AssistantTurn.id).offset(offset).limit(limit))
     return {"items": [turn_dict(turn) for turn in turns]}
 
 
 @router.get("/{session_id}/assistant/questions/{turn_id}")
 def answer_detail(session_id: str, turn_id: str, db: Session = Depends(get_db)) -> dict:
-    get_session_or_404(db, session_id)
+    require_session(db, session_id)
     turn = db.scalar(select(AssistantTurn).where(AssistantTurn.id == turn_id, AssistantTurn.session_id == session_id))
     if turn is None:
         raise ApiError(404, "answer_not_found", "当前会话中不存在该回答。")

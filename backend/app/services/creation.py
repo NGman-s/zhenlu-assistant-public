@@ -4,8 +4,14 @@ from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.auth import current_actor_id
 from app.errors import ApiError
 from app.models import CreationRequest, new_id
+
+
+def scoped_key(key: str, owner_id: str | None) -> str:
+    # "@" is outside the legacy key alphabet, preventing local/doctor collisions.
+    return "@" + hashlib.sha256(f"{owner_id}:{key}".encode()).hexdigest() if owner_id else key
 
 
 def reserve_creation(db: Session, kind: str, key: str | None, payload: BaseModel) -> tuple[str, bool]:
@@ -13,6 +19,7 @@ def reserve_creation(db: Session, kind: str, key: str | None, payload: BaseModel
     resource_id = new_id()
     if key is None:
         return resource_id, False
+    key = scoped_key(key, current_actor_id())
     digest = hashlib.sha256(payload.model_dump_json().encode()).hexdigest()
     db.add(CreationRequest(kind=kind, request_key=key, payload_hash=digest, resource_id=resource_id))
     try:

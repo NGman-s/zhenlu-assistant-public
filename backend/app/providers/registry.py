@@ -8,6 +8,10 @@ from app.providers.qwen_draft import QwenDraftProvider
 
 
 def build_asr_provider(settings: Settings) -> TranscriptionProvider:
+    if settings.inference_mode == "local":
+        from app.providers.local_asr import LocalAsrProvider
+
+        return LocalAsrProvider(settings.local_asr_dir, timeout=settings.job_lease_seconds - 5)
     if settings.asr_provider == "qwen-audio-asr":
         return QwenAudioAsrProvider(settings)
     return FunAsrProvider.from_settings(settings)

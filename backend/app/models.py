@@ -31,6 +31,40 @@ class Base(DeclarativeBase):
     pass
 
 
+class Doctor(Base):
+    __tablename__ = "doctors"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    account: Mapped[str] = mapped_column(String(80), unique=True)
+    name: Mapped[str] = mapped_column(String(80))
+    institution: Mapped[str | None] = mapped_column(String(120))
+    password_hash: Mapped[str] = mapped_column(String(160))
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class DoctorSession(Base):
+    __tablename__ = "doctor_sessions"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    csrf_hash: Mapped[str] = mapped_column(String(64))
+    doctor_id: Mapped[str] = mapped_column(ForeignKey("doctors.id"), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+
+
+class AuditEvent(Base):
+    __tablename__ = "audit_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    actor_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    session_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    method: Mapped[str] = mapped_column(String(12))
+    action: Mapped[str] = mapped_column(String(180))
+    status_code: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
 class CreationRequest(Base):
     __tablename__ = "creation_requests"
     kind: Mapped[str] = mapped_column(String(16), primary_key=True)
@@ -41,17 +75,25 @@ class CreationRequest(Base):
 
 class Patient(Base):
     __tablename__ = "patients"
+    __table_args__ = (UniqueConstraint("owner_id", "patient_ref", name="uq_patient_owner_ref"),)
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    owner_id: Mapped[str | None] = mapped_column(ForeignKey("doctors.id"), index=True)
     patient_name: Mapped[str] = mapped_column(String(80), index=True)
-    patient_ref: Mapped[str | None] = mapped_column(String(120), unique=True)
+    patient_ref: Mapped[str | None] = mapped_column(String(120))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+# SQL uniqueness on (owner_id, patient_ref) alone permits duplicate unowned local records.
+Index("uq_local_patient_ref", Patient.patient_ref, unique=True,
+      sqlite_where=Patient.owner_id.is_(None), postgresql_where=Patient.owner_id.is_(None))
 
 
 class ConsultationSession(Base):
     __tablename__ = "consultation_sessions"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    owner_id: Mapped[str | None] = mapped_column(ForeignKey("doctors.id"), index=True)
     patient_name: Mapped[str] = mapped_column(String(80))
     patient_id: Mapped[str | None] = mapped_column(ForeignKey("patients.id"), index=True)
     patient_ref: Mapped[str | None] = mapped_column(String(120), nullable=True)
@@ -65,26 +107,27 @@ class ConsultationSession(Base):
         DateTime, default=utcnow, onupdate=utcnow, nullable=False
     )
 
+    # Join one-to-one details in the session lookup. Collections are fetched separately.
     audio_file: Mapped[AudioFile | None] = relationship(
         back_populates="session",
         cascade="all, delete-orphan",
         uselist=False,
-        lazy="selectin",
+        lazy="joined",
     )
     transcript: Mapped[Transcript | None] = relationship(
         back_populates="session",
         cascade="all, delete-orphan",
         uselist=False,
-        lazy="selectin",
+        lazy="joined",
     )
     dialogue: Mapped[StructuredDialogue | None] = relationship(
-        cascade="all, delete-orphan", uselist=False, lazy="selectin",
+        cascade="all, delete-orphan", uselist=False, lazy="joined",
     )
     draft: Mapped[RecordDraft | None] = relationship(
         back_populates="session",
         cascade="all, delete-orphan",
         uselist=False,
-        lazy="selectin",
+        lazy="joined",
     )
     confirmed_records: Mapped[list[ConfirmedRecord]] = relationship(
         back_populates="session",
@@ -386,3 +429,7 @@ class AdvisorRun(Base):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+# Register extension tables for CLI migrations and HTTP startup alike.
+from app import review_models, telemetry  # noqa: E402, F401

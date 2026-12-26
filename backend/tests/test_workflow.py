@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 from app.errors import ApiError
 from app.schemas import DraftUpdate
@@ -78,6 +79,38 @@ def prepare_draft(client: TestClient, case_key: str = "case-01") -> tuple[str, d
     start_transcript(client, session_id)
     workspace = start_draft(client, session_id)
     return session_id, workspace
+
+
+def test_session_summaries_and_polling_skip_medical_content(client: TestClient) -> None:
+    sid, _ = prepare_draft(client)
+    base = f"/api/sessions/{sid}"
+    confirmed = client.post(base + "/confirm", json={"expected_revision": 1}).json()
+    manual_id = create_session(client)
+    manual = client.post(f"/api/sessions/{manual_id}/transcript/manual", json={"text": "患者：测试"}).json()
+    empty = client.post("/api/sessions", json={"patient_name": "空白问诊"}).json()
+    expected = {item["id"]: item for item in (confirmed, manual, empty)}
+    queries = []
+
+    def track_queries(connection, cursor, statement, *args):
+        queries.append(statement.lower())
+
+    engine = client.app.state.db.engine
+    event.listen(engine, "before_cursor_execute", track_queries)
+    try:
+        summaries = client.get("/api/sessions").json()["items"]
+        assert {s["id"] for s in summaries} == set(expected)
+        for summary in summaries:
+            detail = expected[summary["id"]]
+            assert summary == {key: detail[key] for key in summary}
+        assert sum("from consultation_sessions" in sql for sql in queries) == 1
+        jobs = client.get(base + "/jobs").json()["items"]
+        for path in ("/jobs/" + jobs[0]["id"], "/usage", "/assistant/questions", "/assistant/advice",
+                     "/assistant/advice/history", "/items", "/follow-up-summary", "/audio"):
+            client.get(base + path).raise_for_status()
+        for table in ("transcript_segments", "draft_fields", "confirmed_records", "structured_dialogues"):
+            assert not any(table in sql for sql in queries), table
+    finally:
+        event.remove(engine, "before_cursor_execute", track_queries)
 
 
 class VariantDraftProvider:

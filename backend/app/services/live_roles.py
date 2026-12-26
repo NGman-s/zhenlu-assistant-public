@@ -29,10 +29,10 @@ class RoleBatch:
     targets: set[str]
 
 
-def pending_positions(transcript: Transcript) -> list[int]:
+def pending_positions(transcript: Transcript, *, rows=None) -> list[int]:
     """Unreviewed sentences first. Revisit recent speech once when context changes."""
     unseen, recent = [], []
-    segments = transcript.segments
+    segments = transcript.segments if rows is None else rows
     for i, segment in enumerate(segments):
         if explicit_role(segment.speaker, segment.text) != "未知":
             continue
