@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 FieldKey = Literal[
@@ -246,6 +246,10 @@ class SessionDetailOut(SessionSummaryOut):
 
 class SessionListOut(BaseModel):
     items: list[SessionSummaryOut]
+    total: int | None = None
+    counts: dict[str, int] | None = None
+    offset: int | None = None
+    limit: int | None = None
 
 
 class RecordTextOut(BaseModel):
@@ -256,6 +260,11 @@ class RecordTextOut(BaseModel):
 
 class HealthOut(BaseModel):
     status: str
+    inference_mode: Literal["local", "cloud"]
+    local_model: str | None = None
+    local_model_ready: bool | None = None
+    service_status: str
+    degraded_services: list[str] = Field(default_factory=list)
     asr_provider: str
     asr_is_mock: bool
     draft_provider: str
@@ -271,6 +280,9 @@ class HealthOut(BaseModel):
 
 class LiveSegmentInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    # Timing metadata does not affect sentence identity or change replay hashes.
+    speech_ended_at: AwareDatetime | None = Field(default=None, exclude=True,
+        description="采集端发言结束的带时区绝对时间。时钟偏差导致晚于接收时将忽略此计时。")
     seq: int = Field(ge=0, le=100000, strict=True)
     text: str = Field(min_length=1, max_length=4000)
     speaker: str = Field(default="未知", min_length=1, max_length=20)

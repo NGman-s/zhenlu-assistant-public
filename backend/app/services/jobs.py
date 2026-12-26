@@ -11,13 +11,14 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.constants import SessionStatus
 from app.errors import ApiError
-from app.models import ConsultationSession, ProcessingJob, new_id, utcnow
+from app.models import ProcessingJob, new_id, utcnow
 from app.serializers import iso_utc
+from app.services.advice_state import lock_session
+from app.services.reliability import classify_error, require_provider, retry_allowed
 from app.services.assistant_service import ask_session, assistant_context, context_hash
 from app.services.job_state import fail_job, recover_expired
-from app.services.session_service import ensure_editable, get_session_or_404
+from app.services.session_service import ensure_editable, get_session_or_404, require_session
 from app.services.workflow import generate_draft, regenerate_draft, transcribe_session
 from app.services.dialogue_service import structure_session
 
@@ -87,29 +88,28 @@ def _existing_request(db: Session, session_id: str, key: str | None, operation: 
 
 
 def submit_job(db: Session, app, session_id: str, operation: str, payload: dict,
-               request_key: str | None, *, background: bool) -> ProcessingJob:
-    get_session_or_404(db, session_id)
+               request_key: str | None, *, background: bool, expected_hash: str | None = None) -> ProcessingJob:
     recover_expired(db, session_id)
     existing = _existing_request(db, session_id, request_key, operation, payload)
     if existing:
         return existing
-    db.execute(update(ConsultationSession).where(ConsultationSession.id == session_id).values(
-        updated_at=ConsultationSession.updated_at,
-    ).execution_options(synchronize_session=False))
-    db.expire_all()
+    session = lock_session(db, session_id)
     existing = _existing_request(db, session_id, request_key, operation, payload)
     if existing:
         return existing
-    session = get_session_or_404(db, session_id)
     provider = provider_for(app, operation)
     validate_operation(session, operation, payload)
+    require_provider(provider)
     if db.scalar(select(ProcessingJob.id).where(ProcessingJob.active_session_id == session_id)):
         raise ApiError(409, "operation_in_progress", "该会话已有处理任务，请等待完成或查看任务状态。")
+    digest = input_hash(session, operation, payload)
+    if expected_hash is not None and expected_hash != digest:
+        raise ApiError(409, "job_input_changed", "问诊内容或草稿已更新，请在工作台核对后重新提交。")
     job = ProcessingJob(
         id=new_id(), session_id=session_id, active_session_id=session_id,
         operation=operation, provider=provider.name, payload=payload, request_key=request_key,
         dispatch_mode="background" if background else "inline", status="queued",
-        input_hash=input_hash(session, operation, payload),
+        input_hash=digest,
         base_revision=session.draft.revision if session.draft else None,
         lease_expires_at=None if background else utcnow() + timedelta(seconds=60),
     )
@@ -126,8 +126,7 @@ def submit_job(db: Session, app, session_id: str, operation: str, payload: dict,
 
 
 def get_job(db: Session, session_id: str, job_id: str) -> ProcessingJob:
-    get_session_or_404(db, session_id)
-    recover_expired(db, session_id)
+    require_session(db, session_id)
     job = db.scalar(select(ProcessingJob).where(ProcessingJob.id == job_id, ProcessingJob.session_id == session_id).execution_options(populate_existing=True))
     if job is None:
         raise ApiError(404, "job_not_found", "当前会话中不存在该任务。")
@@ -151,6 +150,7 @@ def run_job(app, job_id: str, *, propagate: bool = False, on_claimed: Callable[[
         try:
             session = get_session_or_404(db, job.session_id)
             provider = provider_for(app, job.operation)
+            require_provider(provider)
             if provider.name != job.provider:
                 raise ApiError(409, "provider_changed", "任务排队期间模型配置已变化，请重新提交。")
             validate_operation(session, job.operation, job.payload)
@@ -208,6 +208,8 @@ def job_dict(job: ProcessingJob) -> dict:
         "created_at": iso_utc(job.created_at), "started_at": iso_utc(job.started_at),
         "finished_at": iso_utc(job.finished_at), "lease_expires_at": iso_utc(job.lease_expires_at),
         "elapsed_ms": elapsed, "result": job.result, "metrics": job.metrics,
+        "error_category": classify_error(job.error_code),
+        "retryable": retry_allowed(job.operation, job.status, job.error_code),
         "error": {"code": job.error_code, "message": job.error_message} if job.error_code else None,
     }
 

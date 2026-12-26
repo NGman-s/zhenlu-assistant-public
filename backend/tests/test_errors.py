@@ -33,6 +33,18 @@ def test_validation_and_not_found_errors(client: TestClient) -> None:
     assert response.json()["code"] == "http_error"
 
 
+def test_validation_does_not_echo_invalid_input_or_decode_binary_bodies(client: TestClient) -> None:
+    for response in (
+        client.post("/api/sessions", content=b"\xff\xfe", headers={"Content-Type": "application/octet-stream"}),
+        client.post("/api/sessions", json={"patient_ref": "private-reference"}),
+    ):
+        assert response.status_code == 422
+        assert response.json()["code"] == "validation_error"
+        assert response.json()["details"][0]["loc"] == ["body"]
+        assert "input" not in response.json()["details"][0]
+        assert "private-reference" not in response.text
+
+
 def test_processing_order_errors(client: TestClient) -> None:
     session_id = create_session(client)
 
@@ -148,12 +160,13 @@ def test_runtime_rejects_removed_mock_providers(provider: str) -> None:
         Settings(_env_file=None, **{provider: "mock"})
 
 
-def test_default_provider_factories_build_cloud_services() -> None:
+def test_explicit_cloud_provider_factories_build_cloud_services() -> None:
     from app.providers.registry import build_asr_provider, build_draft_provider
     from app.providers.assistant import build_assistant_provider
 
     settings = Settings(
         _env_file=None,
+        inference_mode="cloud",
         qwen_base_url="https://example.test/v1",
         qwen_api_key="test-key",
         fun_asr_api_key="test-key",

@@ -4,10 +4,11 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Header, Request, UploadFile, status
 from fastapi.responses import FileResponse
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload, raiseload
 
 from app.database import get_db
 from app.errors import ApiError
+from app.models import ConsultationSession
 from app.schemas import SessionDetailOut
 from app.serializers import session_detail_dict
 from app.services.audio_service import resolve_audio_path, store_audio
@@ -21,14 +22,14 @@ router = APIRouter(prefix="/sessions", tags=["音频"])
     response_model=SessionDetailOut,
     status_code=status.HTTP_201_CREATED,
 )
-async def upload_audio(
+def upload_audio(
     session_id: str,
     request: Request,
     x_audio_sha256: Annotated[str | None, Header(pattern=r"^[a-f0-9]{64}$")] = None,
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
 ) -> dict:
-    session = await store_audio(db, session_id, file, request.app.state.settings, x_audio_sha256)
+    session = store_audio(db, session_id, file, request.app.state.settings, x_audio_sha256)
     return session_detail_dict(session)
 
 
@@ -36,7 +37,9 @@ async def upload_audio(
 def stream_audio(
     session_id: str, request: Request, db: Session = Depends(get_db)
 ) -> FileResponse:
-    session = get_session_or_404(db, session_id)
+    session = get_session_or_404(db, session_id, options=(
+        raiseload("*"), joinedload(ConsultationSession.audio_file),
+    ))
     if session.audio_file is None:
         raise ApiError(404, "audio_not_found", "该会话尚未上传音频。")
     path = resolve_audio_path(request.app.state.settings, session.audio_file)

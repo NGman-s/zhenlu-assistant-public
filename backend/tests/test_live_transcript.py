@@ -2,17 +2,21 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event, select
 
 from app.main import create_app
 from app.errors import ApiError
-from app.models import AdvisorState
+from app.models import AdvisorState, ConsultationSession, ProcessingJob, TranscriptSegment, utcnow
 from app.providers.base import AsrSegment
-from app.routers.live_assistant import live_events
-from app.services.live_transcript import store_asr_sentence
+from app.routers.live_assistant import _poll_event, live_events
+from app.schemas import TranscriptAppend
+from app.services.live_transcript import append_stream, store_asr_sentence
 from tests.test_fun_asr import FakeConnection, failed_event, finished_event, provider_for, result_event, wav_bytes
 
 
@@ -75,6 +79,102 @@ def test_concurrent_batch_replay_is_idempotent(client):
     assert [r.status_code for r in results] == [200, 200]
     assert results[0].json() == results[1].json()
     assert len(results[0].json()["segments"]) == 1
+
+
+def test_replay_does_not_move_an_old_session_to_the_top(client):
+    sid = new_stream(client)
+    append(client, sid).raise_for_status()
+    with client.app.state.db.session_factory() as db:
+        saved = db.scalar(select(ConsultationSession.updated_at).where(ConsultationSession.id == sid))
+    newer = new_stream(client)
+    append(client, sid).raise_for_status()
+    with client.app.state.db.session_factory() as db:
+        assert db.scalar(select(ConsultationSession.updated_at).where(ConsultationSession.id == sid)) == saved
+    assert client.get("/api/sessions").json()["items"][0]["id"] == newer
+
+
+def test_idle_stream_skips_reloading_but_observes_item_and_role_changes(settings):
+    settings.job_worker_enabled = False
+    with TestClient(create_app(settings)) as client:
+        sid = new_stream(client)
+        append(client, sid, text="测试句子").raise_for_status()
+        app = client.app
+        app.state.settings.live_assistant_enabled = True
+        app.state.settings.dialogue_provider = "qwen"
+        # Exercise two physical connections in the pool.
+        with app.state.db.engine.connect(), app.state.db.engine.connect():
+            pass
+        token, initial = _poll_event(app, sid)
+        assert json.loads(initial)["speaker_roles"] == []
+        token, _ = _poll_event(app, sid, token)
+        assert _poll_event(app, sid, token) == (token, None)
+        item = client.post(f"/api/sessions/{sid}/items", json={
+            "request_id": "new", "title": "核对", "actor": "医生",
+        }).json()
+        token, changed = _poll_event(app, sid, token)
+        assert json.loads(changed)["items"] == [item]
+        token, _ = _poll_event(app, sid, token)
+
+        # A second process can update the provisional role without changing the revision.
+        segment_id = json.loads(initial)["transcript"]["segments"][0]["id"]
+        role = {"segment_id": segment_id, "role": "患者", "role_basis": "inferred",
+                "source_segment_ids": [segment_id], "content_kind": "speech", "transcript_revision": 1}
+        with sqlite3.connect(app.state.db.engine.url.database) as external:
+            external.execute("UPDATE transcript_segments SET live_role=? WHERE id=?", (json.dumps(role), segment_id))
+        token, changed = _poll_event(app, sid, token)
+        snapshot = json.loads(changed)
+        assert snapshot["speaker_roles"] == [role]
+        assert snapshot == client.get(f"/api/sessions/{sid}/live/snapshot").json()
+
+
+def test_idle_stream_recovers_expired_lease(settings, monkeypatch):
+    settings.job_worker_enabled = False
+    with TestClient(create_app(settings)) as client:
+        sid = new_stream(client)
+        app = client.app
+        deadline = utcnow() + timedelta(minutes=1)
+        with app.state.db.session_factory() as db:
+            db.add(ProcessingJob(session_id=sid, active_session_id=sid, operation="transcribe",
+                                 provider="test", input_hash="test", dispatch_mode="background",
+                                 status="running", lease_expires_at=deadline))
+            db.commit()
+        token, data = _poll_event(app, sid)
+        assert json.loads(data)["transcript"]["state"] == "streaming"
+        monkeypatch.setattr("app.services.job_state.utcnow", lambda: deadline)
+        _, changed = _poll_event(app, sid, token)
+        assert json.loads(changed)["transcript"]["state"] == "interrupted"
+
+
+@pytest.mark.parametrize("suffix", ["/live/snapshot", "", "/transcript"])
+def test_read_during_append_never_mixes_revisions(settings, suffix):
+    settings.job_worker_enabled = False
+    with TestClient(create_app(settings)) as client:
+        sid = new_stream(client)
+        first = append(client, sid).json()
+        database = client.app.state.db
+        with database.engine.connect() as connection:
+            connection.exec_driver_sql("PRAGMA journal_mode=WAL")
+        appended = False
+
+        def append_during_read(connection, cursor, statement, *args):
+            nonlocal appended
+            if not appended and "from transcript_segments" in statement.lower():
+                appended = True
+                with database.session_factory() as other:
+                    append_stream(other, sid, TranscriptAppend(
+                        request_id="next", expected_revision=1, segments=[{"seq": 1, "text": "下一句"}],
+                    ))
+
+        event.listen(database.engine, "before_cursor_execute", append_during_read)
+        url = f"/api/sessions/{sid}{suffix}"
+        try:
+            snapshot = client.get(url).json()
+        finally:
+            event.remove(database.engine, "before_cursor_execute", append_during_read)
+        assert appended and snapshot.get("transcript", snapshot) == first
+        current = client.get(url).json()
+        after = current.get("transcript", current)
+        assert after["revision"] == 2 and len(after["segments"]) == 2
 
 
 def test_external_stream_and_pending_advice_survive_restart(settings):
@@ -161,3 +261,26 @@ def test_partial_asr_retry_cannot_overwrite_saved_evidence(client):
     assert client.post(base + "/transcript").status_code == 502
     after = client.get(base + "/transcript").json()
     assert after["state"] == "interrupted" and after["segments"] == saved
+
+
+@pytest.mark.parametrize("count,chars", [(1999, 1), (25, 3999)])
+def test_incremental_asr_enforces_total_limits_and_keeps_previous_evidence(client, count, chars):
+    sid = client.post("/api/sessions", json={"patient_name": "虚构音频"}).json()["id"]
+    base = f"/api/sessions/{sid}"
+    client.post(base + "/audio", files={"file": ("test.wav", wav_bytes())}).raise_for_status()
+    factory = client.app.state.db.session_factory
+    provider = client.app.state.asr_provider
+    store_asr_sentence(factory, sid, None, provider, 0, AsrSegment("未知", "字" * chars))
+    with factory() as db:
+        tid = db.scalar(select(TranscriptSegment.transcript_id))
+        db.add_all(TranscriptSegment(transcript_id=tid, seq=i, text="字" * chars) for i in range(1, count))
+        db.commit()
+    final = AsrSegment("未知", "末" * (1 if count == 1999 else 25))
+    store_asr_sentence(factory, sid, None, provider, count, final)
+    saved = client.get(base + "/transcript").json()
+    assert len(saved["segments"]) == count + 1
+    store_asr_sentence(factory, sid, None, provider, count, final)
+    with pytest.raises(ApiError) as error:
+        store_asr_sentence(factory, sid, None, provider, count + 1, AsrSegment("未知", "多"))
+    assert error.value.code == "transcript_too_large"
+    assert client.get(base + "/transcript").json() == saved

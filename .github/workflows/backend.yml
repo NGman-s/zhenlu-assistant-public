@@ -1,0 +1,57 @@
+name: Backend checks
+
+on:
+  push:
+    paths: ["backend/**", "tools/**", ".github/workflows/backend.yml"]
+  pull_request:
+    paths: ["backend/**", "tools/**", ".github/workflows/backend.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+    env:
+      PYTHONUTF8: "1"
+      ZHENLU_LIVE_ASSISTANT_ENABLED: "false"
+      ZHENLU_DIALOGUE_PROVIDER: rules
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - if: matrix.python == '3.11'
+        run: python -m pip install -r backend/requirements.txt
+      - if: matrix.python == '3.12'
+        run: python -m pip install -r backend/requirements-local.txt
+      - name: Run backend tests with temporary databases
+        working-directory: backend
+        run: python -m pytest -q --durations=10 --junitxml=../reports/tests.xml
+      - name: Verify synthetic evaluation report
+        run: python tools/eval_report.py --sample --md reports/synthetic.md
+      - name: Check latency and query budgets
+        shell: bash
+        run: |
+          set -o pipefail
+          python tools/benchmark_backend.py --check --json reports/benchmark.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Collect test and synthetic reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-reports-py${{ matrix.python }}
+          path: |
+            reports/tests.xml
+            reports/benchmark.json
+            reports/synthetic.md
+            reports/synthetic.svg
+          retention-days: 14
+          if-no-files-found: warn

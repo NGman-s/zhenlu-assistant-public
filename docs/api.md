@@ -2,12 +2,14 @@
 
 医生页面的实时提醒与状态更新使用第 7、8 节接口。
 
+默认单机模式仅用于本机。启用 `ZHENLU_AUTH_MODE=server` 后，除健康检查和登录外，业务接口需要医生会话。登录使用 `POST /api/auth/login`，查询用 `GET /api/auth/me`，注销用 `POST /api/auth/logout`。登录后写入需携带 Cookie 和 `X-CSRFToken`，详见[医生账号与审计](../backend/AUTH.md)。
+
 独立分段采集网关的可选协议见 [realtime-api.md](realtime-api.md)，默认前端使用本仓库的单文件上传或外部实时转录接口。
 
 - Base URL：`http://127.0.0.1:8000/api`
 - 数据格式：普通接口使用 UTF-8 JSON；音频上传使用 `multipart/form-data`，实时订阅使用 SSE。
 - 交互式文档：启动后端后访问 `http://127.0.0.1:8000/docs`。
-- 语音识别使用 Fun-ASR，草稿和会话问答使用千问，响应中的 `provider` 和 `notice` 标识结果来源。`is_mock` 保留为历史数据来源标记，新手动录入及云端结果为 false。
+- 默认使用本地中文 Zipformer 转写和 Qwen3.5-9B 生成草稿及会话问答，响应中的 `provider` 和 `notice` 标识结果来源。`is_mock` 保留为历史数据来源标记，新手动录入、本地与云端结果均为 false。
 
 ## 1. 错误格式
 
@@ -26,15 +28,20 @@
 {
   "code": "validation_error",
   "message": "请求参数不合法，请检查后重试。",
-  "details": []
+  "details": [
+    {"loc": ["body", "patient_name"], "type": "string_too_short", "msg": "String should have at least 1 character"}
+  ]
 }
 ```
+
+每项只包含出错位置、类型和提示，省略原始输入及校验上下文，避免返回问诊原文或二进制文件内容。
 
 常见错误码：
 
 | HTTP | code | 场景 |
 | ---: | --- | --- |
 | 400 | `empty_audio` | 上传文件为空 |
+| 400 | `audio_checksum_mismatch` | 上传内容与声明的 SHA-256 不一致 |
 | 400 | `unknown_field` | 草稿字段 key 不在五个标准字段中 |
 | 404 | `session_not_found` | 会话不存在 |
 | 404 | `audio_not_found` / `audio_file_missing` | 尚无音频或文件已丢失 |
@@ -219,22 +226,27 @@
 
 #### `GET /health`
 
-返回服务状态和当前提供方。
+`status` 只反映进程存活。`inference_mode` 为 `local` 或 `cloud`。本地模式用不含问诊内容的 `GET /v1/models` 检查令牌和模型别名，失败时 `local_model_ready=false`、`service_status=degraded` 且 `degraded_services` 包含 `local_model`。云端模式下 `local_model` 和 `local_model_ready` 为 null。以下示例为正常启动的本机服务。
 
 ```json
 {
   "status": "ok",
-  "asr_provider": "fun-asr:fun-asr-realtime-2026-02-28",
+  "inference_mode": "local",
+  "local_model": "zhenlu-35-9b",
+  "local_model_ready": true,
+  "service_status": "ok",
+  "degraded_services": [],
+  "asr_provider": "local:sherpa-onnx-zipformer-ctc-zh",
   "asr_is_mock": false,
-  "draft_provider": "qwen:qwen3.7-plus",
+  "draft_provider": "qwen:zhenlu-35-9b",
   "draft_is_mock": false,
-  "assistant_provider": "qwen-assistant:qwen3.7-plus",
+  "assistant_provider": "qwen-assistant:zhenlu-35-9b",
   "assistant_is_mock": false,
   "job_worker_enabled": true,
-  "dialogue_provider": "explicit-dialogue-rules-v1",
-  "clinical_advisor": "qwen-clinical-advisor:qwen3.7-plus",
-  "live_assistant_enabled": true,
-  "live_assistant_worker_enabled": true
+  "dialogue_provider": "qwen-dialogue:zhenlu-35-9b",
+  "clinical_advisor": null,
+  "live_assistant_enabled": false,
+  "live_assistant_worker_enabled": false
 }
 ```
 
@@ -258,7 +270,17 @@
 
 #### `GET /sessions`
 
-返回按更新时间倒序的会话摘要：
+默认仅返回当前医生按更新时间倒序的会话摘要。建议列表传入 `limit`，例如 `GET /api/sessions?status=pending&limit=12&offset=0&order=desc`。
+
+| 参数 | 含义 |
+| --- | --- |
+| `query` | 在姓名、档案编号、会话 ID 中匹配子串，最多 120 字符，百分号与下划线按原字符查询 |
+| `status` | `all`、`pending` 或 `confirmed`。有确认版本或已确认的问诊计入已确认组 |
+| `updated_from`、`updated_to` | 可单独提供的起止日期，格式 `YYYY-MM-DD`，按后端时区包含首尾两天 |
+| `order` | 默认 `desc`，可传 `asc`。更新时间相同时按创建时间、会话 ID 排序 |
+| `limit`、`offset` | 每页 1 至 200 条，偏移从 0 开始 |
+
+传入分页或筛选条件后增加 `counts`、`total`、`limit` 和 `offset`。`counts` 为搜索词和日期范围内的 `all/pending/confirmed` 数量，`total` 为选中状态的总数。不传参数时保留以下结构。
 
 ```json
 {
@@ -297,7 +319,9 @@ curl -X POST "http://127.0.0.1:8000/api/sessions/{session_id}/audio" \
 
 - 允许扩展名：`.wav`、`.mp3`、`.m4a`、`.ogg`、`.webm`、`.flac`。
 - 大小上限由 `ZHENLU_MAX_AUDIO_MB` 控制，默认 50 MB。
-- 第一阶段每个会话仅允许一段音频；上传成功后状态变为 `audio_ready`。
+- 每个会话仅允许一段音频。首次上传成功后状态变为 `audio_ready`。
+- 请求头 `X-Audio-SHA256` 可传文件的 64 位小写十六进制摘要。重传时必须提供该请求头，且原记录的摘要、实际文件摘要和大小都要匹配。未保存摘要的旧记录不能自动恢复。
+- 校验通过后，已存在的文件会被复用，丢失的文件会恢复到原路径。音频 ID、转录、确认记录和会话状态保持不变。
 - 文件保存在 `backend/data/uploads/{session_id}/`，文件名使用服务端生成的 ID。
 - 返回 `201` 与 `SessionDetail`。
 - 不校验音频内容与扩展名是否真实匹配，不进行转码；这是演示阶段的已知限制。
@@ -313,14 +337,15 @@ curl -X POST "http://127.0.0.1:8000/api/sessions/{session_id}/audio" \
 调用配置的语音服务转写当前音频，同步接口返回 `SessionDetail`。
 
 - 前置条件：会话已有音频，且尚无转写或上次音频转写已中断。
-- `ZHENLU_ASR_PROVIDER=fun-asr` 时，后端通过 WebSocket 将当前音频分片发送至 Fun-ASR 实时接口，仅保留 `sentence_end=true` 的最终句子，并使用接口返回的 `begin_time`/`end_time` 作为毫秒时间戳。
+- 默认模式在本机解码 WAV、MP3、FLAC、OGG、M4A、WebM 并完成离线转写，成功后一次保存全部结果。说话人显示为“未知”，分段时间用于辅助回听，没有可靠时间戳时返回 null。语音模型缺失时不回退到云端。
+- 显式选择 `ZHENLU_INFERENCE_MODE=cloud` 且 `ZHENLU_ASR_PROVIDER=fun-asr` 时，后端通过 WebSocket 将当前音频分片发送至 Fun-ASR 实时接口，仅保留 `sentence_end=true` 的最终句子，并使用接口返回的 `begin_time`/`end_time` 作为毫秒时间戳。
 - 默认实时模型没有声学分离能力。若上游句子带有整数 `speaker_id`，增量和最终转录均返回同一个 `segments[].speaker`（如 `speaker_0`）。缺失时返回 `未知`。
-- 上传不超过 5 分钟的单声道录音时，可在 `backend/.env` 设置 `ZHENLU_ASR_PROVIDER=qwen-audio-asr`、`ZHENLU_FUN_ASR_WORKSPACE=<北京业务空间 ID>` 和该空间的 `ZHENLU_FUN_ASR_API_KEY`，重启后端再转写。后端将整段录音直接发给百炼，启用 `speaker_diarization_enabled`，完成后返回各句文本、时间和本次录音内的匿名编号。此模式按百炼模型计费。[模型接口与响应](https://help.aliyun.com/zh/model-studio/qwen-audio-asr-http-api)
+- 云端模式上传不超过 5 分钟的单声道录音时，可在 `backend/.env` 设置 `ZHENLU_ASR_PROVIDER=qwen-audio-asr`、`ZHENLU_FUN_ASR_WORKSPACE=<北京业务空间 ID>` 和该空间的 `ZHENLU_FUN_ASR_API_KEY`，重启后端再转写。后端将整段录音直接发给百炼，启用 `speaker_diarization_enabled`，完成后返回各句文本、时间和本次录音内的匿名编号。此模式按百炼模型计费。[模型接口与响应](https://help.aliyun.com/zh/model-studio/qwen-audio-asr-http-api)
 - 转录完成且尚未生成草稿时，调用 `POST /api/sessions/{id}/dialogue` 整理临床角色。按 `turns[].segment_id` 与原句 `id` 对应读取 `role`、`role_basis` 和 `source_segment_ids`。例如一条原句的 `speaker` 可为 `speaker_0`，其整理结果可为 `role="医生", role_basis="inferred"`。置信依据不足时保留未知。后续读取 `GET /api/sessions/{id}` 的 `dialogue.turns` 即可，无需再次调用模型。
 - Fun-ASR 的 WAV 输入必须为单声道 16-bit PCM；非 WAV 格式使用配置的采样率，必须与实际音频一致。当前支持 `wav`、`mp3`、`aac`、`amr`、`opus`、`speex`；上传允许的 `ogg`、`webm`、`flac`、`m4a` 会返回 `502 fun_asr_unsupported_format`，需要先转码。
 - 本接口保持同步兼容；也可提交 transcribe 后台任务。Fun-ASR 仍按约 100 ms 分片发送音频，后台执行不改变传输耗时。
 - 若提供方抛错，会话状态变为 `failed`、`error_message` 给出提示，接口返回 `502`；再次调用可重试。
-- 最终句子实时保存，`state=streaming`；全部完成后改为 `final` 并递增转录 `revision`。部分失败时保存已识别句子并标记 `interrupted`，禁止直接生成病历。重试会重新识别同一录音并保留匹配句子的 ID；若识别内容与已保存句子冲突，拒绝覆盖，需核对录音或新建会话。更换 ASR 模型也需新建会话。
+- 支持增量的提供方将最终句子实时保存，`state=streaming`；全部完成后改为 `final` 并递增转录 `revision`。部分失败时保存已识别句子并标记 `interrupted`，禁止直接生成病历。重试会重新识别同一录音并保留匹配句子的 ID；若识别内容与已保存句子冲突，拒绝覆盖，需核对录音或新建会话。更换 ASR 模型也需新建会话。
 
 #### `GET /sessions/{session_id}/transcript`
 
@@ -382,6 +407,8 @@ curl -X POST "http://127.0.0.1:8000/api/sessions/{session_id}/audio" \
 
 ### 3.6 确认、版本与复制
 
+草稿质检与修改记录使用 `GET /sessions/{session_id}/quality/report`、`POST /sessions/{session_id}/quality/check`、`POST /sessions/{session_id}/quality/issues/{issue_id}/resolve`、`GET /sessions/{session_id}/draft/history` 和 `GET /sessions/{session_id}/draft/history/compare`。请求字段、引文校验、版本冲突及确认后只读规则见[病历质检与修改记录](../backend/QUALITY.md)。
+
 #### `POST /sessions/{session_id}/confirm`
 
 ```json
@@ -437,7 +464,7 @@ awaiting_audio → audio_ready → transcribed → draft_ready → confirmed
 
 ## 5. 服务配置
 
-语音转写通过 `TranscriptionProvider` 接入 Fun-ASR，草稿通过 `DraftGenerationProvider` 接入千问。配置见 `backend/.env.example` 和 [qwen.md](qwen.md)。提供方参数通过 Settings 校验，启动时创建服务实例。环境变量优先于 `.env`。
+默认使用[本地模型](../backend/LOCAL_MODEL.md)。本地草稿通过当前请求内的短编号压缩 9B 引用，校验通过后还原持久 ID。原文只有医生提问或过敏史主体不清时，草稿可能标为“待核对”。配置见 `backend/.env.example` 和[云端选项](qwen.md)。提供方参数通过 Settings 校验，启动时创建服务实例。环境变量优先于 `.env`。
 
 接入其他服务时，需同时更新提供方工厂和配置允许值，并验证音频规范、来源 ID、时间戳、超时与调用计量。
 
@@ -448,15 +475,23 @@ awaiting_audio → audio_ready → transcribed → draft_ready → confirmed
 
 ## 6. 后台任务、角色整理与会话助手（2026-11-04）
 
-新增接口、幂等规则、任务状态、问答来源结构、上传 SHA-256 校验与恢复方式，见[后端开发进度与联调](后端开发进度与联调.md)。`GET /health` 额外返回 `assistant_provider`、`assistant_is_mock`、`dialogue_provider`、`job_worker_enabled`。会话详情新增 `dialogue`（未整理时为 null），音频新增 `sha256`（旧记录可能为 null）。原有同步接口返回结构保持兼容。
+模型工厂缺少有效配置时，`GET /health` 仍返回进程状态 `status=ok`，同时标出 `service_status=degraded` 和 `degraded_services`。依赖缺失模型的新任务返回 503 和 `provider_unavailable`。角色整理可退回显式前缀规则，实时建议不可用时暂停后台建议。健康检查不调用云服务。
+
+任务详情含 `error_category` 和 `retryable`。对可重试任务调用 `POST /sessions/{session_id}/jobs/{job_id}/retry`，成功返回 202 和后续任务，同一任务重复提交会获得同一个后续任务。输入版本改变、状态不允许或执行器未启用时返回 409。云端重试可能计费。
+
+管理接口以 `/api/admin` 开头，包括 `overview`、`statistics`、`performance`、`model-usage`、`tasks`、`errors`、`report.csv` 和 `audit`。参数与指标口径见[运行监控](../backend/OPERATIONS.md)。
+
+`GET /health` 额外返回 `assistant_provider`、`assistant_is_mock`、`dialogue_provider`、`job_worker_enabled`。会话详情新增 `dialogue`（未整理时为 null），音频新增 `sha256`（旧记录可能为 null）。原有同步接口返回结构保持兼容。
 
 ## 7. 增量转录与实时临床助手（v0.3）
 
-最终识别句子入库后，实时临床助手通过独立队列生成带引用的建议，网页通过 SSE 或轮询接收更新。医生也可在问答中查询事实或询问补问、鉴别、检查及治疗方向。已有问诊线索时，简单问候也会触发针对本次会诊的建议。诊疗推断由医生审核。
+本地模式默认关闭自动建议。开启 `ZHENLU_LOCAL_LIVE_ASSISTANT_ENABLED=true` 及后台任务后，最终识别句子入库时，实时临床助手通过独立队列生成带引用的建议，网页通过 SSE 或轮询接收更新。医生也可在问答中查询事实或询问补问、鉴别、检查及治疗方向。已有问诊线索时，简单问候也会触发针对本次会诊的建议。诊疗推断由医生审核。
 
 ### 7.1 输入路径
 
-上传音频的 `transcribe` 任务会自动逐句保存 Fun-ASR 的 `sentence_end=true` 结果，不保存未确定的识别假设；无需再调用下面的外部转录接口。
+追加的单句可选填带时区的 `speech_ended_at`，用于计算说话结束到首次可见的耗时，不改变原文或重放校验。工作台将首次可见的句子 ID 列表（`segment_ids`，最多 100 个）或建议任务 ID（`run_id`）提交至 `POST /sessions/{session_id}/live/display`。服务端仅记录近十分钟内可匹配的首次回执，返回 `{"accepted":1}` 等实际新增数量。评测可通过[离线报告](../backend/OPERATIONS.md)查看。
+
+上传音频的 `transcribe` 任务在本地模式一次保存整份转写。云端 Fun-ASR 会自动逐句保存 `sentence_end=true` 结果，不保存未确定的识别假设；无需再调用下面的外部转录接口。
 
 其他 ASR 或采集端已有最终文本时，可使用外部输入接口。这些接口接收文本，不接收实时音频流；ESP32 的边录边传音频协议还需单独接入。两条输入路径不能在同一会话混用。
 
@@ -481,7 +516,7 @@ awaiting_audio → audio_ready → transcribed → draft_ready → confirmed
 
 - 每批 1–50 句，`seq` 从 0 开始，连续递增；一批成功追加后转录 `revision` 加 1。音频 ASR 使用上游句号 ID，序号可能不从 0 开始或不连续，客户端不要用它作为数组下标。
 - 单句最多 4000 字符；整份外部/增量 ASR 转录最多 2000 句或 100000 字符。时间戳同时提供或同时为空，结束时间大于开始时间。外部识别端可提交整数 `speaker_id`（例如 0）或现有字符串 `speaker`。编号 0 在转录响应和实时快照里均显示为 `speaker_0`。缺少标签时返回 `未知`。两种字段同时给出不同标签时返回 422。
-- 相同 `request_id` 和相同内容的重放不重复保存，即使转录已结束也可重放；返回的是最新完整转录。相同编号用于不同内容返回 `409 idempotency_conflict`。
+- 相同 `request_id` 和相同内容的重放返回最新完整转录，保留原有会话更新时间和列表排序。转录结束后仍可重放。相同编号用于不同内容返回 `409 idempotency_conflict`。
 - 新批次的版本过期返回 `409 transcript_revision_conflict`；序号不连续返回 `409 segment_sequence_conflict`；结束后新写入返回 `409 transcript_closed`。
 - 空转录不能结束。成功结束的重放接受结束前或结束后的版本。整份对话的角色整理和正式草稿需等待转录完成，会中的暂定角色见 7.3 节。
 - 外部转录及待分析队列跨重启保留，可用原批次编号重放。音频转写任务被中断时保留最终句子并标记 `interrupted`，按 3.4 节重试。
@@ -617,7 +652,7 @@ Invoke-RestMethod "$baseUri/sessions/$sid/usage" | ConvertTo-Json -Depth 8
 | POST /patients | patient_name 必填，patient_ref 可选；非空外部编号唯一，重名允许 | 201，患者 id、patient_name、patient_ref |
 | GET /patients | query 匹配姓名、外部编号或完整 id，limit 默认 30，上限 100，offset 默认 0 | 200，items 数组 |
 | POST /sessions | 选定档案时传 patient_id；同时传姓名或编号时必须与所选档案一致 | 201，会话详情 |
-| PUT /sessions/{id}/patient | patient_id。医生核对后绑定未关联的旧会话；允许转录前或病历已确认后绑定 | 200，会话详情。同一绑定可重放。原有病历和确认快照保留原始称呼 |
+| PUT /sessions/{id}/patient | patient_id。医生核对后可在转录前或病历确认后绑定旧会话。双方的 patient_ref 均已填写但不一致时返回 409 patient_identity_conflict | 200，会话详情。同一绑定可重放。原有病历和确认快照保留原始称呼 |
 | GET /sessions/{id}/follow-up-summary | 无请求体 | 200，session_id、patient_id、previous_record、comparisons、pending_items |
 | GET /sessions/{id}/items | 无请求体 | 200，items 数组。含本次可见的自动事项、医生建立或已处理的事项及从已确认就诊带入的随访 |
 | POST /sessions/{id}/items | request_id、title、actor 必填，carry_forward 默认 false | 201，事项及 actions；同一会话相同请求重放返回同一事项最新状态 |

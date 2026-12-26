@@ -44,6 +44,9 @@ frontend/.vite/
 
 # 本地验证产物
 .tmp/
+*.gguf
+*.gguf.part
+*.onnx
 .playwright-cli/
 
 # 设备侧（本地录音与心跳文件）

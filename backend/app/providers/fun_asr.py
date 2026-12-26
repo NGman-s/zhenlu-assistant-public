@@ -436,6 +436,8 @@ class FunAsrProvider:
 
     @classmethod
     def from_settings(cls, settings: Settings) -> FunAsrProvider:
+        if settings.inference_mode == "local":
+            raise ValueError("本地模式已禁用云端实时音频连接。")
         return cls(
             settings.fun_asr_base_url,
             settings.fun_asr_model,

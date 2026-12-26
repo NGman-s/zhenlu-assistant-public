@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload, raiseload
 
 from app.database import get_db
 from app.errors import ApiError
+from app.models import ConsultationSession, Transcript
 from app.schemas import ManualTranscriptInput, RevisionRequest, SessionDetailOut, TranscriptAppend, TranscriptOut
 from app.serializers import session_detail_dict, transcript_dict
 from app.services.session_service import get_session_or_404
@@ -51,7 +52,10 @@ def transcribe(
 def get_transcript(
     session_id: str, db: Session = Depends(get_db)
 ) -> dict:
-    session = get_session_or_404(db, session_id)
+    session = get_session_or_404(db, session_id, snapshot=True, options=(
+        raiseload("*"),
+        joinedload(ConsultationSession.transcript).selectinload(Transcript.segments),
+    ))
     if session.transcript is None:
         raise ApiError(404, "transcript_not_found", "该会话尚未完成转写。")
     return transcript_dict(session.transcript)

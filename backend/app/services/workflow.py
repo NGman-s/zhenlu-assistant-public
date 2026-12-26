@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import re
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
@@ -38,9 +38,11 @@ from app.services.audio_service import resolve_audio_path
 from app.services.advice_state import lock_session, queue_advice
 from app.services.live_transcript import store_asr_sentence
 from app.services.dialogue_service import transcript_document
+from app.services.draft_history import save_baseline, save_event
 from app.services.export import build_record_text
-from app.services.job_state import ensure_no_active_job, finish_job
-from app.services.session_service import ensure_editable, get_session_or_404
+from app.services.job_state import finish_job, lock_idle_session
+from app.services.session_service import ensure_editable, get_session_or_404, require_session
+from app.telemetry import record_sentence
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +90,7 @@ def _clear_suggestion(field: DraftField) -> None:
 
 def _claim_draft(db: Session, draft: RecordDraft, revision: int, *, confirm: bool = False) -> None:
     """Claim the version in the database before changing fields or confirming."""
+    save_baseline(db, draft)
     values = {"status": DraftStatus.CONFIRMED} if confirm else {"revision": revision + 1}
     result = db.execute(
         update(RecordDraft)
@@ -147,6 +150,7 @@ def transcribe_session(
             original_filename=session.audio_file.original_filename,
             **kwargs,
         )
+        received = utcnow()
     except AsrProviderError as exc:
         logger.warning("ASR provider failed for session %s: %s", session.id, exc.code)
         if job_id is None:
@@ -184,6 +188,7 @@ def transcribe_session(
     else:
         transcript = Transcript(
             id=new_id(),
+            revision=1,
             session_id=session.id,
             audio_file_id=session.audio_file.id,
             provider=result.provider,
@@ -193,9 +198,10 @@ def transcribe_session(
         )
         for seq, segment in enumerate(clean_segments):
             start_ms, end_ms = _clean_times(segment.start_ms, segment.end_ms)
+            segment_id = new_id()
             transcript.segments.append(
                 TranscriptSegment(
-                    id=new_id(),
+                    id=segment_id,
                     seq=seq,
                     speaker=segment.speaker.strip() or "未知",
                     text=segment.text.strip(),
@@ -203,6 +209,7 @@ def transcribe_session(
                     end_ms=end_ms,
                 )
             )
+            record_sentence(db, transcript, segment_id, received)
 
     finish_job(db, job_id, {"transcript_id": transcript.id}, result.metadata)
     session.transcript = transcript
@@ -221,8 +228,7 @@ def _explicit_speaker(line: str) -> str:
 
 
 def create_manual_transcript(db: Session, session_id: str, text: str) -> ConsultationSession:
-    ensure_no_active_job(db, session_id)
-    session = get_session_or_404(db, session_id)
+    session = lock_idle_session(db, session_id)
     ensure_editable(session)
     if session.transcript is not None:
         raise ApiError(409, "transcript_exists", "该会话已有问诊内容。")
@@ -325,6 +331,7 @@ def generate_draft(
     session.status = SessionStatus.DRAFT_READY
     session.error_message = None
     session.updated_at = utcnow()
+    save_event(db, draft, "generate")
     db.commit()
     return get_session_or_404(db, session.id)
 
@@ -374,6 +381,7 @@ def update_draft(
         session.status = SessionStatus.DRAFT_READY
         session.error_message = None
         session.updated_at = now
+    save_event(db, draft, "edit")
     db.commit()
 
     return get_session_or_404(db, session.id)
@@ -448,6 +456,7 @@ def regenerate_draft(
     session.status = SessionStatus.DRAFT_READY
     session.error_message = None
     session.updated_at = now
+    save_event(db, draft, "regenerate")
     db.commit()
     return get_session_or_404(db, session.id)
 
@@ -518,6 +527,7 @@ def confirm_draft(
     session.updated_at = confirmed_at
     draft.status = DraftStatus.CONFIRMED
     draft.updated_at = confirmed_at
+    save_event(db, draft, "confirm", version)
     db.commit()
     return get_session_or_404(db, session.id)
 
@@ -525,7 +535,9 @@ def confirm_draft(
 def get_confirmed_record(
     db: Session, session_id: str
 ) -> ConfirmedRecord:
-    session = get_session_or_404(db, session_id)
-    if not session.confirmed_records:
+    require_session(db, session_id)
+    record = db.scalar(select(ConfirmedRecord).where(ConfirmedRecord.session_id == session_id)
+                       .order_by(ConfirmedRecord.version.desc()).limit(1))
+    if record is None:
         raise ApiError(404, "record_not_confirmed", "该会话尚未确认，暂无可用病历文本。")
-    return session.confirmed_records[-1]
+    return record

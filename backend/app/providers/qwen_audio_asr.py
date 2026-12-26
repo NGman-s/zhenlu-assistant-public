@@ -20,6 +20,8 @@ class QwenAudioAsrProvider:
     is_mock = False
 
     def __init__(self, settings: Settings, *, transport=None) -> None:
+        if settings.inference_mode == "local":
+            raise ValueError("本地模式已禁用云端录音转写。")
         workspace = settings.fun_asr_workspace.strip()
         if not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", workspace):
             raise ValueError("qwen-audio-asr 需要在 ZHENLU_FUN_ASR_WORKSPACE 填写北京地域的百炼业务空间 ID。")

@@ -1,9 +1,13 @@
 """Qwen/DashScope structured draft generation; no requests occur at startup."""
 from __future__ import annotations
 
+import re
+from dataclasses import replace
+
 from app.config import Settings
 from app.constants import FIELD_DEFINITIONS, UNMENTIONED
-from app.providers.base import DraftResult, GeneratedField, TranscriptDocument
+from app.providers.base import DraftResult, GeneratedField, TranscriptDocument, TranscriptSegmentData
+from app.providers.dialogue import explicit_role
 from app.providers.qwen_client import DraftProviderError, QwenJsonClient
 
 
@@ -57,20 +61,74 @@ class QwenDraftProvider:
     def generate(self, transcript: TranscriptDocument) -> DraftResult:
         if not transcript.segments or sum(len(s.text) for s in transcript.segments) > 100_000:
             raise DraftProviderError("draft_input_invalid", "问诊内容为空或过长，请检查后重试。")
+        # Aliases are private to this request. Persistent IDs still back every saved citation.
+        local = self.client.local_only
+        if local and len({s.id for s in transcript.segments}) != len(transcript.segments):
+            raise DraftProviderError("draft_input_invalid", "问诊原文编号重复，请核对原文。")
+        # The 4B comparison model follows the source schema more reliably with original IDs.
+        short_ids = local and self.client.model != "zhenlu-35-4b"
+        sources = {str(i) if short_ids else s.id: s for i, s in enumerate(transcript.segments)}
         data, metadata = self.client.complete(
             SYSTEM_PROMPT, {"segments": [
-                {"id": s.id, "speaker": s.speaker, "text": s.text, "role": s.role, "role_basis": s.role_basis} for s in transcript.segments
-            ]}, RESPONSE_FORMAT, prompt_version="draft-v2", schema_version="draft-v1",
+                {"id": sid, "speaker": s.speaker, "text": s.text, "role": s.role, "role_basis": s.role_basis}
+                for sid, s in sources.items()
+            ]}, RESPONSE_FORMAT, prompt_version="draft-local-v1" if local else "draft-v2", schema_version="draft-v1",
         )
+        notice = "大模型根据输入文本整理的草稿，必须由医生核对内容和原文来源。"
         try:
-            fields = _parse_fields(data, {s.id for s in transcript.segments})
+            fields = _parse_fields(data, set(sources))
+            if local:
+                fields, warning = _restore_local_sources(fields, sources)
+                notice += warning
         except (ValueError, TypeError, KeyError):
             raise DraftProviderError("draft_invalid_response", "模型返回格式或来源无效，请重试。", metadata) from None
         return DraftResult(
             fields=fields, provider=self.name, is_mock=False,
-            notice="大模型根据输入文本整理的草稿，必须由医生核对内容和原文来源。",
+            notice=notice,
             metadata=metadata,
         )
+
+
+_FAMILY_PREFIX = re.compile(r"^\s*(?:患者)?家属\s*[:：]\s*")
+_PATIENT_SUBJECT = re.compile(r"^\s*(?:患者|病人|患儿)(?:本人|自己)?(?:对|有|无|没有|否认|曾|以前|小时候|过敏|说|自述)")
+
+
+def _family_reports_patient_allergy(text: str) -> bool:
+    # Require explicit patient attribution in the allergy clause itself, not an adjacent clause.
+    clauses = [part for part in re.split(r"[，,。；;！!？?\n]", text) if "过敏" in part]
+    return bool(clauses) and all(_PATIENT_SUBJECT.match(part) for part in clauses)
+
+
+def _doctor_question(segment: TranscriptSegmentData) -> bool:
+    if explicit_role(segment.speaker, segment.text) != "医生":
+        return False
+    # A statement followed by a question in the same turn can still be evidence.
+    sentences = re.findall(r"[^。！!？?；;\n]+[。！!？?；;]?", segment.text.strip())
+    return bool(sentences) and all(re.search(r"[？?]$|有没有|是否|有无|[吗呢][。]?$", s.strip()) for s in sentences)
+
+
+def _restore_local_sources(
+    fields: tuple[GeneratedField, ...], sources: dict[str, TranscriptSegmentData],
+) -> tuple[tuple[GeneratedField, ...], str]:
+    restored = []
+    review = []
+    for field in fields:
+        cited = [sources[sid] for sid in field.source_segment_ids]
+        statements = [s for s in cited if not _doctor_question(s)]
+        value = field.value
+        if cited and not statements:
+            value = "待核对（引用仅为医生提问，请核对回答）"
+        elif field.key == "allergy_history" and statements:
+            family = [_FAMILY_PREFIX.sub("", s.text) for s in statements
+                      if s.speaker in {"家属", "患者家属"} or _FAMILY_PREFIX.match(s.text)]
+            if family and all(_family_reports_patient_allergy(line) for line in family):
+                review.append("过敏史含家属代述，请核实。")
+            elif family and (len(family) == len(statements) or any("过敏" in line for line in family)):
+                value = "待核对（引用含家属陈述，请核实患者本人的过敏史）"
+        if value != field.value:
+            review.append(f"{field.label}的引用不足，请查看原文。")
+        restored.append(replace(field, value=value, source_segment_ids=tuple(s.id for s in cited)))
+    return tuple(restored), "".join(review)
 
 
 def _parse_fields(data: object, valid_ids: set[str]) -> tuple[GeneratedField, ...]:

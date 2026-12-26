@@ -12,7 +12,7 @@ from tests.test_fun_asr import FakeConnection, finished_event, provider_for, res
 
 
 def settings():
-    return Settings(_env_file=None, asr_provider="qwen-audio-asr",
+    return Settings(_env_file=None, inference_mode="cloud", asr_provider="qwen-audio-asr",
                     fun_asr_workspace="test-space", fun_asr_api_key="test-key")
 
 

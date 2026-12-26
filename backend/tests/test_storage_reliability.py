@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
@@ -31,6 +33,48 @@ def test_checksum_verified_and_retransmission_preserves_audio_and_transcript(cli
     corrupt_retry = client.post(url, files={"file": ("sample.wav", b"corrupt")}, headers={"X-Audio-SHA256": checksum})
     assert corrupt_retry.status_code == 400
     assert client.get(url).content == content
+
+
+def test_verified_retransmission_restores_missing_audio_without_changing_record(client, settings):
+    sid = client.post("/api/sessions", json={"patient_name": "虚构恢复"}).json()["id"]
+    base = f"/api/sessions/{sid}"
+    content = b"original audio"
+    files = {"file": ("original.wav", content)}
+    headers = {"X-Audio-SHA256": hashlib.sha256(content).hexdigest()}
+    client.post(base + "/audio", files=files).raise_for_status()
+    client.post(base + "/transcript").raise_for_status()
+    client.post(base + "/draft").raise_for_status()
+    saved = client.post(base + "/confirm", json={"expected_revision": 1}).json()
+    path = next((settings.upload_dir / sid).glob("*.wav"))
+    path.unlink()
+    assert client.get(base + "/audio").status_code == 404
+    assert client.post(base + "/audio", files=files).status_code == 409
+    bad = client.post(base + "/audio", files={"file": ("wrong.wav", b"wrong")}, headers=headers)
+    assert bad.status_code == 400 and not path.exists()
+    restored = client.post(base + "/audio", files=files, headers=headers)
+    assert restored.status_code == 201 and restored.json() == saved
+    assert list(path.parent.iterdir()) == [path]
+    assert client.get(base + "/audio").content == content
+
+
+def test_slow_audio_processing_does_not_block_health(client, monkeypatch):
+    sid = client.post("/api/sessions", json={"patient_name": "虚构并发"}).json()["id"]
+    entered, release = Event(), Event()
+
+    def slow_duration(path):
+        entered.set()
+        assert release.wait(5)
+        return None
+
+    monkeypatch.setattr("app.services.audio_service._read_wav_duration_ms", slow_duration)
+    with ThreadPoolExecutor(2) as pool:
+        upload = pool.submit(client.post, f"/api/sessions/{sid}/audio", files={"file": ("a.wav", b"audio")})
+        try:
+            assert entered.wait(5)
+            assert pool.submit(client.get, "/api/health").result(timeout=2).status_code == 200
+        finally:
+            release.set()
+        assert upload.result().status_code == 201
 
 
 def test_upgrade_has_consistent_backup_and_idempotent_schema(settings):
